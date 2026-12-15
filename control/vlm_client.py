@@ -50,9 +50,9 @@ def stitch_views(
 
 def image_to_data_url(img: Image.Image) -> str:
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.convert("RGB").save(buf, format="JPEG", quality=88)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/png;base64,{b64}"
+    return f"data:image/jpeg;base64,{b64}"
 
 
 def _extract_json(text: str) -> Dict[str, Any]:

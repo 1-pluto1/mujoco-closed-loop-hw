@@ -115,7 +115,9 @@ def main() -> int:
     )
     parser.add_argument("--max-retries", type=int, default=3)
     parser.add_argument("--max-steps", type=int, default=12)
+    parser.add_argument("--camera-size", type=int, default=384, help="RGB-D camera resolution (384 recommended on GPU)")
     parser.add_argument("--record-video", action="store_true", help="Save side-by-side dual-camera MP4 under videos/")
+    parser.add_argument("--record-first-n", type=int, default=0, help="Only record MP4 videos for the first N episodes")
     parser.add_argument("--save-keyframes", action="store_true", help="Save keyframe PNGs under logs/<exp_id>/keyframes/")
     parser.add_argument("--exp-id", default="")
     args = parser.parse_args()
@@ -131,9 +133,10 @@ def main() -> int:
         suite=args.suite,
         task_id=args.task_id,
         robotwin_task=args.robotwin_task,
+        camera_size=args.camera_size,
         friction_scale=args.friction_scale,
         mass_scale=args.mass_scale,
-        record_video=args.record_video,
+        record_video=bool(args.record_video or args.record_first_n > 0),
     )
     env = make_env(env_cfg)
     vlm = VLMClient(VLMConfig.from_env(camera_mode=args.camera_mode))
@@ -150,11 +153,13 @@ def main() -> int:
 
     records = []
     try:
-        print(f"[eval] Running {args.episodes} episodes -> {log_dir}")
+        print(f"[eval] Running {args.episodes} episodes -> {log_dir} (camera={args.camera_size}px)")
         for idx in range(1, args.episodes + 1):
             seed = args.start_seed + idx - 1
+            want_vid = args.record_video or (args.record_first_n > 0 and idx <= args.record_first_n)
+            env.config.record_video = want_vid
             ep_log = log_dir / f"ep_{idx:02d}_seed{seed}.jsonl"
-            ep_vid = (REPO_ROOT / "videos" / f"{exp_id}_ep{idx:02d}_seed{seed}.mp4") if args.record_video else None
+            ep_vid = (REPO_ROOT / "videos" / f"{exp_id}_ep{idx:02d}_seed{seed}.mp4") if want_vid else None
             res = agent.run_episode(
                 episode_idx=idx,
                 seed=seed,
