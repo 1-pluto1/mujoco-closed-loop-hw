@@ -179,7 +179,7 @@ class ClosedLoopAgent:
                     target_xyz=target_xyz,
                     offset_xy=offset_xy,
                     clearance_z=0.30,
-                    grasp_z_offset=0.01,
+                    grasp_z_offset=0.0,
                     label_prefix=f"grasp_c{place_cycle}_a{attempt}",
                 )
                 sim_lifted, _ = self.env.check_stage()

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -120,7 +121,7 @@ class VLMClient:
             ],
         }
         last_err: Optional[Exception] = None
-        for _ in range(2):
+        for retry_idx in range(5):
             req = urllib.request.Request(
                 url,
                 data=json.dumps(payload).encode("utf-8"),
@@ -141,9 +142,15 @@ class VLMClient:
                 return _extract_json(content)
             except urllib.error.HTTPError as e:
                 err_body = e.read().decode("utf-8", errors="replace")[:400]
+                if e.code in (429, 500, 502, 503, 504) and retry_idx < 4:
+                    last_err = RuntimeError(f"VLM HTTP {e.code}: {err_body}")
+                    time.sleep(2.0 * (retry_idx + 1))
+                    continue
                 raise RuntimeError(f"VLM HTTP {e.code}: {err_body}") from e
             except Exception as e:
                 last_err = e
+                if retry_idx < 4:
+                    time.sleep(2.0 * (retry_idx + 1))
         raise RuntimeError(f"Failed to parse VLM JSON response after retries: {last_err}")
 
     def ground_scene(
