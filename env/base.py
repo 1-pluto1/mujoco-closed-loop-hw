@@ -1,10 +1,15 @@
-"""Abstract tabletop environment interface shared by LIBERO and RoboTwin."""
+"""Abstract tabletop environment interface shared by LIBERO and RoboTwin.
+
+Strictly separates public sensory observations (RGB-D images, camera calibration,
+and robot proprioception) from private simulator ground-truth state used only by
+the benchmark evaluator (`check_stage`).
+"""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -17,20 +22,22 @@ class EnvConfig:
     robotwin_task: str = "place_object_basket"
     robotwin_config: str = "demo_randomized"
     camera_size: int = 256
-    # Controllable perturbations for robustness & recovery evaluation
-    friction_scale: float = 1.0  # e.g., 0.4 for slippery surface stress test
-    mass_scale: float = 1.0      # e.g., 1.8 for heavy object stress test
-    init_xy_jitter_m: float = 0.0
+    friction_scale: float = 1.0
+    mass_scale: float = 1.0
     record_video: bool = False
 
 
 @dataclass
 class Observation:
-    global_rgb: np.ndarray          # (H, W, 3) uint8, right-side up
-    wrist_rgb: np.ndarray           # (H, W, 3) uint8, right-side up
-    eef_pos: np.ndarray             # (3,) float64 world XYZ in meters
-    gripper_width: float            # approximate gripper opening
-    objects_pos: Dict[str, np.ndarray] = field(default_factory=dict)
+    """Public robot & camera observation (contains NO simulator ground-truth object poses)."""
+
+    global_rgb: np.ndarray              # (H, W, 3) uint8 upright
+    global_depth_m: np.ndarray          # (H, W) float32 metric depth in meters, upright
+    wrist_rgb: np.ndarray               # (H, W, 3) uint8 upright
+    global_intrinsic: np.ndarray        # (3, 3) float64 camera intrinsic matrix K
+    global_extrinsic: np.ndarray        # (4, 4) float64 camera-to-world matrix T_w_c
+    eef_pos: np.ndarray                 # (3,) float64 robot end-effector world XYZ (proprioception)
+    gripper_width: float                # robot gripper opening (proprioception)
     instruction: str = ""
 
 
@@ -39,7 +46,11 @@ class TabletopEnv(ABC):
 
     def __init__(self, config: EnvConfig):
         self.config = config
-        self.recorded_frames: List[Tuple[np.ndarray, np.ndarray, str]] = []
+        self.recorded_frames: List[Tuple[np.ndarray, np.ndarray, str, str]] = []
+        self._current_subtitle: str = ""
+
+    def set_video_subtitle(self, subtitle: str) -> None:
+        self._current_subtitle = subtitle
 
     @abstractmethod
     def reset(self, seed: int = 0) -> Observation:
@@ -47,15 +58,15 @@ class TabletopEnv(ABC):
 
     @abstractmethod
     def get_observation(self) -> Observation:
-        """Return current dual-camera RGB images and robot/object state."""
+        """Return current public RGB-D camera observations and robot proprioception."""
 
     @abstractmethod
     def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
-        """Execute one low-level OSC/IK control step (dpos in [-1, 1]^3, gripper -1 open / +1 close)."""
+        """Execute one low-level OSC/IK control step."""
 
     @abstractmethod
-    def check_stage(self, target_body: Optional[str] = None) -> Tuple[bool, bool]:
-        """Return (grasped_target, task_success)."""
+    def check_stage(self) -> Tuple[bool, bool]:
+        """Private benchmark evaluator: return (any_object_lifted, task_success)."""
 
     @abstractmethod
     def close(self) -> None:
@@ -63,3 +74,4 @@ class TabletopEnv(ABC):
 
     def clear_recorded_frames(self) -> None:
         self.recorded_frames.clear()
+        self._current_subtitle = ""

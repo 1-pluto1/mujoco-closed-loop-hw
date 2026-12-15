@@ -1,4 +1,4 @@
-"""Zero-dependency OpenAI-compatible VLM client (DeepSeek / OpenAI / Qwen-VL / Gemini)."""
+"""Zero-dependency OpenAI-compatible VLM client for pure visual grounding & closed-loop inspection."""
 
 from __future__ import annotations
 
@@ -10,31 +10,40 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 from PIL import Image, ImageDraw
 
+from control.vision_estimator import draw_coordinate_grid
 
-def stitch_views(global_rgb: np.ndarray, wrist_rgb: np.ndarray, camera_mode: str = "both") -> Image.Image:
+
+def stitch_views(
+    global_rgb: np.ndarray,
+    wrist_rgb: np.ndarray,
+    camera_mode: str = "both",
+    with_grid: bool = False,
+) -> Image.Image:
     """Create a labeled dual-camera (or global-only) image for VLM visual inspection."""
-    im_g = Image.fromarray(global_rgb).convert("RGB")
+    im_g = draw_coordinate_grid(global_rgb) if with_grid else Image.fromarray(global_rgb).convert("RGB")
     if camera_mode == "global_only":
         w, h = im_g.size
         canvas = Image.new("RGB", (w, h + 28), (24, 24, 28))
         canvas.paste(im_g, (0, 28))
-        ImageDraw.Draw(canvas).text((8, 6), "Global View (Third-Person)", fill=(240, 240, 240))
+        title = "Global View (0-100 Grid)" if with_grid else "Global View (Third-Person)"
+        ImageDraw.Draw(canvas).text((8, 6), title, fill=(240, 240, 240))
         return canvas
 
     im_w = Image.fromarray(wrist_rgb).convert("RGB")
     if im_w.size != im_g.size:
-        im_w = im_w.resize(im_g.size)
+        im_w = im_w.resize(im_g.size, Image.Resampling.BILINEAR)
     w, h = im_g.size
     canvas = Image.new("RGB", (w * 2, h + 28), (24, 24, 28))
     canvas.paste(im_g, (0, 28))
     canvas.paste(im_w, (w, 28))
     draw = ImageDraw.Draw(canvas)
-    draw.text((8, 6), "Global View (agentview)", fill=(240, 240, 240))
+    title_g = "Global View (0-100 Grid)" if with_grid else "Global View (agentview)"
+    draw.text((8, 6), title_g, fill=(240, 240, 240))
     draw.text((w + 8, 6), "Wrist View (eye_in_hand)", fill=(130, 235, 165))
     return canvas
 
@@ -82,7 +91,7 @@ class VLMConfig:
 
 
 class VLMClient:
-    """Calls an OpenAI-compatible Vision-Language Model for task planning and state verification."""
+    """Calls an OpenAI-compatible VLM for pure visual grounding and closed-loop state verification."""
 
     def __init__(self, config: VLMConfig):
         if not config.api_key:
@@ -97,7 +106,8 @@ class VLMClient:
         payload = {
             "model": self.config.model,
             "temperature": 0.1,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
+            "reasoning_effort": "low",
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {
@@ -136,27 +146,33 @@ class VLMClient:
                 last_err = e
         raise RuntimeError(f"Failed to parse VLM JSON response after retries: {last_err}")
 
-    def decompose_task(
+    def ground_scene(
         self,
         instruction: str,
         global_rgb: np.ndarray,
         wrist_rgb: np.ndarray,
-        candidate_objects: List[str],
     ) -> Dict[str, Any]:
-        """Decompose a full language instruction into target object, container, distractors, and steps."""
-        img = stitch_views(global_rgb, wrist_rgb, self.config.camera_mode)
+        """Visually locate target object and goal container on the standalone 0..100 gridded Global View."""
+        # Always send standalone Global View for coordinate reading so X=0..100 is unambiguous (never halved).
+        img = stitch_views(global_rgb, wrist_rgb, camera_mode="global_only", with_grid=True)
         sys_prompt = (
-            "You are a robotic manipulation planner inspecting MuJoCo tabletop camera images. "
+            "You are a precise robotic vision-language planner inspecting a single tabletop camera image "
+            "overlaid with a 0..100 yellow coordinate grid (X=0 left to X=100 right, Y=0 top to Y=100 bottom). "
+            "Read X and Y directly from the yellow grid numbers printed along the top and left borders. "
             "Always reply with a single valid JSON object and no extra prose."
         )
         user_text = (
-            f"Task instruction: \"{instruction}\"\n"
-            f"Detected scene body names: {candidate_objects}\n"
+            f'Task instruction: "{instruction}"\n'
+            "Using ONLY the gridded Global View (0..100 on X and Y axes):\n"
+            "1. Locate the exact visual center of the target object to pick up.\n"
+            "2. Locate the exact visual center of the goal container/basket to place it into.\n"
+            "3. Break the task into >=3 clear steps.\n"
             "Return JSON with exact keys:\n"
             "{\n"
-            '  "target_object": "<exact body name from list to pick up>",\n'
-            '  "goal_container": "<exact body name from list to place into>",\n'
-            '  "distractors": ["<other body names to avoid>"],\n'
+            '  "target_name": "<short visual description of target object>",\n'
+            '  "target_xy_norm": [x_0_to_100, y_0_to_100],\n'
+            '  "goal_name": "<short visual description of goal container>",\n'
+            '  "goal_xy_norm": [x_0_to_100, y_0_to_100],\n'
             '  "steps": ["step 1 ...", "step 2 ...", "step 3 ..."]\n'
             "}"
         )
@@ -172,38 +188,41 @@ class VLMClient:
         goal_name: str,
         attempt: int,
     ) -> Dict[str, Any]:
-        """Inspect latest camera views after an action and decide whether to proceed or recover."""
-        img = stitch_views(global_rgb, wrist_rgb, self.config.camera_mode)
+        """Inspect latest gridded Global + Wrist views, diagnose failures, and refine 2D coordinates."""
+        img = stitch_views(global_rgb, wrist_rgb, self.config.camera_mode, with_grid=True)
         sys_prompt = (
             "You are a strict closed-loop visual inspector for a tabletop robot arm. "
-            "Carefully examine BOTH the global view and the wrist view (if shown) to verify "
-            "whether the gripper actually holds the target object or whether the grasp missed/slipped. "
+            "Examine BOTH the gridded Global View (0..100 X left->right, Y top->bottom) and the Wrist View. "
+            "If the action failed, provide refined 0..100 coordinates of the target on the Global View so the arm can recover. "
             "Always reply with a single valid JSON object."
         )
         if stage == "after_grasp":
             criteria = (
-                f"We just attempted to grasp '{target_name}' and lifted the arm (attempt #{attempt}). "
+                f'We just attempted to grasp "{target_name}" and lifted the arm (attempt #{attempt}). '
                 "Check carefully: is the target object clearly lifted in the air between the gripper fingers, "
-                "or is the gripper empty / holding the wrong object while the target is still on the table?"
+                "or is the gripper empty / holding the wrong object while the target is still on the table? "
+                "If it missed or slipped, read the target's updated [x, y] (0..100) from the gridded Global View."
             )
             statuses = "GRASPED | MISSED_GRASP | WRONG_OBJECT | MISALIGNED"
         else:
             criteria = (
-                f"We just attempted to place '{target_name}' into '{goal_name}' (attempt #{attempt}). "
-                "Check carefully: is the target object now inside the goal container, or did it drop outside?"
+                f'We just attempted to place "{target_name}" into "{goal_name}" (attempt #{attempt}). '
+                "Check carefully: is the target object now inside the goal container, or did it drop outside / remain held? "
+                "If it dropped outside, read the target's updated [x, y] (0..100) from the gridded Global View."
             )
             statuses = "PLACED_SUCCESS | DROPPED_OUTSIDE | STILL_HOLDING"
 
         user_text = (
-            f"Task: \"{instruction}\"\n"
+            f'Task: "{instruction}"\n'
             f"Stage: {stage}\n"
             f"{criteria}\n"
             "Return JSON with exact keys:\n"
             "{\n"
-            '  "observation": "<concise description of what you see in global and wrist views>",\n'
+            '  "observation": "<concise description of global and wrist views>",\n'
             f'  "status": "{statuses}",\n'
             '  "needs_recovery": true or false,\n'
-            '  "recovery_action": "NONE | OPEN_LIFT_REALIGN_RETRY | RELEASE_AND_RETRY",\n'
+            '  "recovery_action": "NONE | OPEN_LIFT_REALIGN_RETRY | REGRASP_AND_REPLACE",\n'
+            '  "refined_target_xy_norm": [x_0_to_100, y_0_to_100] or null,\n'
             '  "reason": "<brief justification>"\n'
             "}"
         )

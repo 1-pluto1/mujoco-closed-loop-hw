@@ -1,7 +1,4 @@
-"""RoboTwin 2.0 tabletop environment adapter implementing the shared TabletopEnv interface.
-
-Requires a GPU Linux workstation with RoboTwin 2.0 installed and ROBOTWIN_ROOT set.
-"""
+"""RoboTwin 2.0 pure RGB-D tabletop environment adapter."""
 
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ from .base import EnvConfig, Observation, TabletopEnv
 
 
 class RoboTwinTabletopEnv(TabletopEnv):
-    """Adapter for RoboTwin 2.0 tasks (e.g., place_object_basket, stack_blocks_three)."""
+    """Adapter for RoboTwin 2.0 tasks (GPU Linux machine with ROBOTWIN_ROOT set)."""
 
     def __init__(self, config: EnvConfig):
         super().__init__(config)
@@ -33,7 +30,6 @@ class RoboTwinTabletopEnv(TabletopEnv):
         mod = importlib.import_module(f"envs.{config.robotwin_task}")
         cls = getattr(mod, config.robotwin_task)
         self._task = cls()
-        self._obs_cache: Optional[Observation] = None
 
     def reset(self, seed: int = 0) -> Observation:
         self.clear_recorded_frames()
@@ -43,31 +39,38 @@ class RoboTwinTabletopEnv(TabletopEnv):
     def get_observation(self) -> Observation:
         raw = self._task.get_obs()
         obs_dict = raw.get("observation", raw)
-        global_rgb = np.ascontiguousarray(obs_dict["head_camera"]["rgb"])
-        wrist_rgb = np.ascontiguousarray(obs_dict.get("right_camera", obs_dict["head_camera"])["rgb"])
+        head = obs_dict["head_camera"]
+        global_rgb = np.ascontiguousarray(head["rgb"])
+        h, w = global_rgb.shape[:2]
+        global_depth_m = np.ascontiguousarray(
+            head.get("depth", np.ones((h, w), dtype=np.float32)), dtype=np.float32
+        )
+        wrist_rgb = np.ascontiguousarray(obs_dict.get("right_camera", head)["rgb"])
+        K = np.array(head.get("intrinsic_cv", np.eye(3)), dtype=np.float64)
+        T_w_c = np.array(head.get("cam2world_gl", np.eye(4)), dtype=np.float64)
         eef = np.array(raw.get("endpose", {}).get("right_endpose", [0.0, 0.0, 0.0])[:3], dtype=np.float64)
         obs = Observation(
             global_rgb=global_rgb,
+            global_depth_m=global_depth_m,
             wrist_rgb=wrist_rgb,
+            global_intrinsic=K,
+            global_extrinsic=T_w_c,
             eef_pos=eef,
             gripper_width=0.08,
-            objects_pos={},
             instruction=f"RoboTwin task: {self.config.robotwin_task}",
         )
-        self._obs_cache = obs
         if self.config.record_video:
-            self.recorded_frames.append((obs.global_rgb.copy(), obs.wrist_rgb.copy(), "robotwin"))
+            self.recorded_frames.append((obs.global_rgb.copy(), obs.wrist_rgb.copy(), "robotwin", self._current_subtitle))
         return obs
 
     def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
-        # Delegate low-level pose delta to RoboTwin's arm controller
         cur = self.get_observation().eef_pos
         target = cur + dpos * 0.03
         if hasattr(self._task, "move_to_pose"):
             self._task.move_to_pose(target, gripper=gripper)
         return self.get_observation()
 
-    def check_stage(self, target_body: Optional[str] = None) -> Tuple[bool, bool]:
+    def check_stage(self) -> Tuple[bool, bool]:
         success = bool(self._task.check_success())
         return success, success
 
