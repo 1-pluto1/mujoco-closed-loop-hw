@@ -121,6 +121,7 @@ def main() -> int:
     parser.add_argument("--robotwin-task", default="place_object_basket")
     parser.add_argument("--mode", default="closed_loop", choices=["closed_loop", "open_loop"])
     parser.add_argument("--camera-mode", default="both", choices=["both", "global_only"])
+    parser.add_argument("--wrist-servo", action="store_true", help="Enable wrist-camera fine XY visual servoing")
     parser.add_argument("--episodes", type=int, default=15)
     parser.add_argument("--start-seed", type=int, default=0)
     parser.add_argument("--friction-scale", type=float, default=1.0)
@@ -165,6 +166,7 @@ def main() -> int:
         vlm=vlm,
         config=AgentConfig(
             mode=args.mode,
+            wrist_servo=args.wrist_servo,
             max_grasp_retries=args.max_retries,
             max_total_steps=args.max_steps,
             first_grasp_offset_xy=(args.first_grasp_offset[0], args.first_grasp_offset[1]),

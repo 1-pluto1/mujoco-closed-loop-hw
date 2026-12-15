@@ -22,6 +22,7 @@ from env.base import Observation, TabletopEnv
 @dataclass
 class AgentConfig:
     mode: str = "closed_loop"  # "closed_loop" | "open_loop"
+    wrist_servo: bool = False  # Enable pre-grasp wrist-camera fine XY alignment
     max_grasp_retries: int = 3
     max_place_retries: int = 1
     max_total_steps: int = 15
@@ -48,7 +49,8 @@ class EpisodeResult:
     vlm_calls: int
     recovery_triggers: int
     recovery_successes: int
-    failure_reason: str
+    wrist_servo_adjustments: int = 0
+    failure_reason: str = ""
     duration_sec: float
     # Extended telemetry (speed, tokens, hardware provenance)
     vlm_time_sec: float = 0.0
@@ -167,6 +169,7 @@ class ClosedLoopAgent:
         steps = 0
         recovery_triggers = 0
         recovery_successes = 0
+        wrist_servo_adjustments = 0
         grasped_ever = False
         failure_reason = ""
 
@@ -192,6 +195,39 @@ class ClosedLoopAgent:
                     if (place_cycle == 1 and attempt == 1)
                     else np.zeros(2, dtype=np.float64)
                 )
+
+                # Optional Wrist Visual Servoing: hover above target, refine XY from wrist crosshair before grasping
+                if (
+                    self.config.wrist_servo
+                    and self.config.mode == "closed_loop"
+                    and self.vlm.config.camera_mode == "both"
+                    and not (place_cycle == 1 and attempt == 1 and float(np.linalg.norm(offset_xy)) > 1e-4)
+                ):
+                    self.env.set_video_subtitle(f"Wrist Servo: Fine-aligning above {target_name}...")
+                    self.motion.move_above_avoiding_obstacles(
+                        target_xyz[:2], clearance_z=0.24, gripper=-1.0, label=f"servo_hover_a{attempt}"
+                    )
+                    obs_w = self.env.get_observation()
+                    servo = self.vlm.wrist_align(obs_w.instruction, target_name, obs_w.wrist_rgb)
+                    wxy = servo.get("target_wrist_xy_norm")
+                    if servo.get("visible") and not servo.get("aligned") and isinstance(wxy, list) and len(wxy) == 2:
+                        # Calibrated robot0_eye_in_hand axes: +u (right) = -Y_world, +v (down) = -X_world
+                        du = (float(wxy[0]) - 50.0) / 100.0
+                        dv = (float(wxy[1]) - 50.0) / 100.0
+                        dx_w = float(np.clip(-dv * 0.16, -0.045, 0.045))
+                        dy_w = float(np.clip(-du * 0.16, -0.045, 0.045))
+                        target_xyz[0] += dx_w
+                        target_xyz[1] += dy_w
+                        wrist_servo_adjustments += 1
+                        events.append({
+                            "step": steps,
+                            "stage": "wrist_visual_servo",
+                            "attempt": attempt,
+                            "servo": servo,
+                            "delta_world_xy": [round(dx_w, 4), round(dy_w, 4)],
+                            "refined_target_xyz": [round(float(v), 4) for v in target_xyz],
+                        })
+
                 self.env.set_video_subtitle(
                     f"Action: Grasp attempt #{attempt} -> est ({target_xyz[0]:.2f}, {target_xyz[1]:.2f}, {target_xyz[2]:.2f})"
                 )
@@ -373,6 +409,7 @@ class ClosedLoopAgent:
             vlm_calls=vstats["vlm_calls"],
             recovery_triggers=recovery_triggers,
             recovery_successes=recovery_successes,
+            wrist_servo_adjustments=wrist_servo_adjustments,
             failure_reason="" if success else failure_reason,
             duration_sec=total_dur,
             vlm_time_sec=vstats["vlm_time_sec"],

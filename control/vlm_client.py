@@ -248,6 +248,41 @@ class VLMClient:
         )
         return self._chat_json(sys_prompt, user_text, img)
 
+    def wrist_align(
+        self,
+        instruction: str,
+        target_name: str,
+        wrist_rgb: np.ndarray,
+    ) -> Dict[str, Any]:
+        """Inspect standalone gridded Wrist View with center crosshair for fine XY visual servoing."""
+        img = draw_coordinate_grid(wrist_rgb, step=10, scale=2)
+        w, h = img.size
+        draw = ImageDraw.Draw(img)
+        cx, cy = w // 2, h // 2
+        draw.line([(cx - 18, cy), (cx + 18, cy)], fill=(60, 255, 110), width=2)
+        draw.line([(cx, cy - 18), (cx, cy + 18)], fill=(60, 255, 110), width=2)
+        draw.ellipse([(cx - 5, cy - 5), (cx + 5, cy + 5)], outline=(60, 255, 110), width=2)
+
+        sys_prompt = (
+            "You are a precision wrist-camera visual servoing controller. "
+            "The image is a top-down close-up from the robot's wrist camera with a 0..100 coordinate grid "
+            "and a green crosshair at the gripper center (50, 50). "
+            "Always reply with a single valid JSON object."
+        )
+        user_text = (
+            f'Task: "{instruction}"\n'
+            f'Target object: "{target_name}"\n'
+            "Locate the center of the target object on this wrist image (0..100 grid, where (50, 50) is the green crosshair).\n"
+            "Return JSON with exact keys:\n"
+            "{\n"
+            '  "visible": true or false,\n'
+            '  "target_wrist_xy_norm": [x_0_to_100, y_0_to_100],\n'
+            '  "aligned": true or false,\n'
+            '  "reason": "<brief note on offset from green crosshair>"\n'
+            "}"
+        )
+        return self._chat_json(sys_prompt, user_text, img)
+
     def verify_state(
         self,
         instruction: str,
