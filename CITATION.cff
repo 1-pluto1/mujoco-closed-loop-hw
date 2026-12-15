@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use ORA, please cite it as below."
+type: software
+title: "ORA: Open Robot-Use Agents"
+authors:
+  - family-names: Yang
+    given-names: Yuanbo
+  - family-names: Chen
+    given-names: Junda
+  - family-names: Peng
+    given-names: Quanquan
+  - family-names: Wu
+    given-names: Yulun
+  - family-names: Duan
+    given-names: Shaoxiong
+  - family-names: Zhang
+    given-names: Hao
+version: "0.1.0"
+# Set date-released to the release date in the last commit before the cut; the cut refuses an older date.
+date-released: "2026-11-18"
+url: "https://fastrua.ai/ora/"
+repository-code: "https://github.com/fast-rua/ORA"
+license: Apache-2.0

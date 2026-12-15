@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ora-agent"
+version = "0.1.0"
+description = "Open Robot-Use Agents: language-model policies for simulated robots"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+dependencies = [
+  "flask>=3.0",
+  "httpx>=0.27,<1.0",
+  "numpy>=1.26,<2.0",
+  "opencv-python-headless>=4.10,<4.12",
+  "pillow>=10.0",
+  "pyyaml>=6.0",
+  "scipy>=1.12,<2.0",
+]
+
+[project.urls]
+Repository = "https://github.com/fast-rua/ORA"
+Documentation = "https://github.com/fast-rua/ORA/blob/main/docs/README.md"
+Issues = "https://github.com/fast-rua/ORA/issues"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-timeout>=2.3", "pytest-xdist>=3.6"]
+live = ["imageio>=2.34", "imageio-ffmpeg>=0.5"]
+
+[project.scripts]
+ora = "ora.app.main:main"
+ora-viewer = "viewer.app:main"
+ora-remote = "ora.app.remote:main"
+ora-robot = "ora.robot_client.cli:main"
+robotwin-qualify = "ora.environment.backends.robotwin.qualification:main"
+
+[tool.setuptools]
+include-package-data = false
+license-files = ["LICENSE", "NOTICE", "third_party/*.txt"]
+
+# ora and viewer are discovered, so a new subpackage cannot be left out of the
+# wheel.
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+  "ora",
+  "ora.*",
+  "viewer",
+  "viewer.*",
+]
+
+[tool.setuptools.package-data]
+ora = [
+  "policy/**/*.md",
+  "policy/**/*.json",
+  "policy/**/*.yaml",
+  "policy/**/*.star",
+  "orchestrator/hosts/*.yaml",
+  "orchestrator/hosts/README.md",
+  "orchestrator/reports/run_report_pricing.yaml",
+  "orchestrator/identity-registry.json",
+  "cell/operator/*.html",
+  "orchestrator/world_view_assets/*.html",
+  "orchestrator/world_view_assets/static/*",
+  "agent/providers/*.yaml",
+  "environment/benchmarks/*.json",
+  "environment/backends/robotwin/vendored/*",
+  "environment/backends/robodojo/installation/*",
+  "environment/backends/libero_pro/installation/*",
+  "agent/model_services/installation/*",
+  "app/help/*.md",
+  "environment/backends/robodojo/play_scenes/scenes/*/*.yml",
+  "agent/toolkit/tools/*/description.json",
+  "agent/toolkit/tools/*/explain.json",
+  "agent/toolkit/tools/*/checkpoints.json",
+  "agent/code_mode/sandbox-requirements.*",
+  "**/README.md",
+]
+viewer = ["templates/*.html", "static/*.css", "provider-pricing.json", "dashboard/static/*"]
+
+# No -q in addopts: the documented commands pass -q themselves, and -qq drops
+# the passed/skipped summary line.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "agent_core: an agent-core test under tests/agent_core/ (the Pi core against its goldens); scripts/dev/check runs them as lane B and CI as its agent-core job, -m agent_core",
+]
