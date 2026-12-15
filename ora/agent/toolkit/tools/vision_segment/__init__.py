@@ -1,1 +1,0 @@
-"""Independent point-segmentation tool."""

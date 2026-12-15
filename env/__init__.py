@@ -1,19 +1,23 @@
-"""Homework environment configs for LIBERO (MuJoCo) and RoboTwin 2.0 on top of ORA."""
+"""Unified tabletop simulation environments for LIBERO (MuJoCo) and RoboTwin 2.0."""
 
-from .task_specs import (
-    DEFAULT_SEEDS_15,
-    HOMEWORK_TASKS,
-    ExperimentSpec,
-    TaskSpec,
-    get_task_spec,
-    list_task_specs,
-)
+from .base import EnvConfig, Observation, TabletopEnv
+from .libero_env import LiberoTabletopEnv
+from .robotwin_env import RoboTwinTabletopEnv
+
+
+def make_env(config: EnvConfig) -> TabletopEnv:
+    if config.backend == "libero":
+        return LiberoTabletopEnv(config)
+    if config.backend == "robotwin":
+        return RoboTwinTabletopEnv(config)
+    raise ValueError(f"Unsupported backend '{config.backend}'. Use 'libero' or 'robotwin'.")
+
 
 __all__ = [
-    "DEFAULT_SEEDS_15",
-    "HOMEWORK_TASKS",
-    "ExperimentSpec",
-    "TaskSpec",
-    "get_task_spec",
-    "list_task_specs",
+    "EnvConfig",
+    "Observation",
+    "TabletopEnv",
+    "LiberoTabletopEnv",
+    "RoboTwinTabletopEnv",
+    "make_env",
 ]

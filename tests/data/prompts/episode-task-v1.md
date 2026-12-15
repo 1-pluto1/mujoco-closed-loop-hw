@@ -1,3 +1,0 @@
-# Episode Task
-
-{{TASK}}

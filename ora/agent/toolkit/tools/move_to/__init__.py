@@ -1,1 +1,0 @@
-"""Translation-only motion primitive."""
