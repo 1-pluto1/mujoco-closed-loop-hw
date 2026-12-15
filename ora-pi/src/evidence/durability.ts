@@ -52,6 +52,16 @@ export interface Durability {
   close(): Promise<void>;
 }
 
+function isNodePermissionFsyncDisabled(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | null;
+  return Boolean(
+    err &&
+    err.code === "ERR_ACCESS_DENIED" &&
+    typeof err.message === "string" &&
+    err.message.includes("fsync API is disabled when Permission Model is enabled"),
+  );
+}
+
 export class DeferredDurability implements Durability {
   private pending = new Map<string, Promise<void>>();
   private failure: Error | null = null;
@@ -67,6 +77,8 @@ export class DeferredDurability implements Durability {
       const handle = await open(path, "r");
       try {
         await handle.sync();
+      } catch (error) {
+        if (!isNodePermissionFsyncDisabled(error)) throw error;
       } finally {
         await handle.close();
       }
@@ -107,6 +119,8 @@ export function fsyncPath(path: string): void {
   const descriptor = openSync(path, "r");
   try {
     fsyncSync(descriptor);
+  } catch (error) {
+    if (!isNodePermissionFsyncDisabled(error)) throw error;
   } finally {
     closeSync(descriptor);
   }
