@@ -101,9 +101,50 @@ class VLMClient:
             )
         self.config = config
         self.call_count = 0
+        self.call_stats: list[Dict[str, Any]] = []
+
+    def reset_stats(self) -> None:
+        self.call_stats.clear()
+
+    def get_stats_summary(self) -> Dict[str, Any]:
+        if not self.call_stats:
+            return {
+                "vlm_calls": 0,
+                "vlm_time_sec": 0.0,
+                "vlm_latency_mean_s": 0.0,
+                "vlm_latency_p50_s": 0.0,
+                "vlm_latency_p95_s": 0.0,
+                "vlm_latency_max_s": 0.0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "cached_tokens": 0,
+                "reasoning_tokens": 0,
+                "total_tokens": 0,
+                "image_upload_kb": 0.0,
+            }
+        lats = sorted(s["latency_s"] for s in self.call_stats)
+        n = len(lats)
+        p50 = lats[n // 2]
+        p95 = lats[min(n - 1, int(0.95 * (n - 1)))]
+        return {
+            "vlm_calls": n,
+            "vlm_time_sec": round(sum(lats), 3),
+            "vlm_latency_mean_s": round(sum(lats) / n, 3),
+            "vlm_latency_p50_s": round(p50, 3),
+            "vlm_latency_p95_s": round(p95, 3),
+            "vlm_latency_max_s": round(lats[-1], 3),
+            "prompt_tokens": sum(s["prompt_tokens"] for s in self.call_stats),
+            "completion_tokens": sum(s["completion_tokens"] for s in self.call_stats),
+            "cached_tokens": sum(s["cached_tokens"] for s in self.call_stats),
+            "reasoning_tokens": sum(s["reasoning_tokens"] for s in self.call_stats),
+            "total_tokens": sum(s["total_tokens"] for s in self.call_stats),
+            "image_upload_kb": round(sum(s["image_kb"] for s in self.call_stats), 2),
+        }
 
     def _chat_json(self, system_prompt: str, user_text: str, image: Image.Image) -> Dict[str, Any]:
         url = f"{self.config.base_url}/v1/chat/completions"
+        data_url = image_to_data_url(image)
+        image_kb = len(data_url.encode("ascii")) / 1024.0
         payload = {
             "model": self.config.model,
             "temperature": 0.1,
@@ -115,7 +156,7 @@ class VLMClient:
                     "role": "user",
                     "content": [
                         {"type": "text", "text": user_text},
-                        {"type": "image_url", "image_url": {"url": image_to_data_url(image)}},
+                        {"type": "image_url", "image_url": {"url": data_url}},
                     ],
                 },
             ],
@@ -132,14 +173,36 @@ class VLMClient:
                 method="POST",
             )
             self.call_count += 1
+            t_req = time.time()
             try:
                 with urllib.request.urlopen(req, timeout=self.config.timeout_sec) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
+                lat_s = time.time() - t_req
+                usage = body.get("usage") or {}
+                p_tok = int(usage.get("prompt_tokens", 0))
+                c_tok = int(usage.get("completion_tokens", 0))
+                t_tok = int(usage.get("total_tokens", p_tok + c_tok))
+                cached = int(
+                    usage.get("prompt_cache_hit_tokens", 0)
+                    or (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+                )
+                reason_tok = int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0))
+
                 msg = body["choices"][0]["message"]
                 content = (msg.get("content") or "").strip()
                 if not content and msg.get("reasoning_content"):
                     content = str(msg["reasoning_content"])
-                return _extract_json(content)
+                parsed = _extract_json(content)
+                self.call_stats.append({
+                    "latency_s": round(lat_s, 3),
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "cached_tokens": cached,
+                    "reasoning_tokens": reason_tok,
+                    "total_tokens": t_tok,
+                    "image_kb": round(image_kb, 2),
+                })
+                return parsed
             except urllib.error.HTTPError as e:
                 err_body = e.read().decode("utf-8", errors="replace")[:400]
                 if e.code in (429, 500, 502, 503, 504) and retry_idx < 4:

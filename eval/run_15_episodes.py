@@ -45,6 +45,14 @@ def summarize(records: list) -> dict:
     avg_score = sum(r["stage_score"] for r in records) / n
     avg_steps = sum(r["steps"] for r in records) / n
     avg_vlm = sum(r["vlm_calls"] for r in records) / n
+    avg_dur = sum(r.get("duration_sec", 0.0) for r in records) / n
+    avg_vlm_t = sum(r.get("vlm_time_sec", 0.0) for r in records) / n
+    avg_sim_t = sum(r.get("sim_time_sec", 0.0) for r in records) / n
+    tot_prompt = sum(r.get("prompt_tokens", 0) for r in records)
+    tot_comp = sum(r.get("completion_tokens", 0) for r in records)
+    tot_cached = sum(r.get("cached_tokens", 0) for r in records)
+    tot_tokens = sum(r.get("total_tokens", 0) for r in records)
+    tot_img_kb = sum(r.get("image_upload_kb", 0.0) for r in records)
     trig = sum(r["recovery_triggers"] for r in records)
     rec_ok = sum(r["recovery_successes"] for r in records)
     return {
@@ -53,6 +61,15 @@ def summarize(records: list) -> dict:
         "avg_stage_score": round(avg_score, 2),
         "avg_steps": round(avg_steps, 2),
         "avg_vlm_calls": round(avg_vlm, 2),
+        "avg_duration_sec": round(avg_dur, 2),
+        "avg_vlm_time_sec": round(avg_vlm_t, 2),
+        "avg_sim_time_sec": round(avg_sim_t, 2),
+        "avg_tokens_per_episode": round(tot_tokens / n, 1),
+        "total_prompt_tokens": tot_prompt,
+        "total_completion_tokens": tot_comp,
+        "total_cached_tokens": tot_cached,
+        "total_tokens": tot_tokens,
+        "total_image_upload_kb": round(tot_img_kb, 1),
         "recovery_triggers": trig,
         "recovery_successes": rec_ok,
         "recovery_success_rate": round(rec_ok / trig, 4) if trig > 0 else 0.0,
@@ -69,12 +86,15 @@ def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, recor
         "",
         "## Aggregate Metrics",
         "",
-        "| Episodes | Success Rate | Avg Stage Score | Avg Steps | Avg VLM Calls | Recovery Triggers | Recovery Success Rate |",
-        "|---:|---:|---:|---:|---:|---:|---:|",
+        "| Episodes | Success Rate | Avg Score | Avg Steps | Avg VLM Calls | Avg Time (VLM / Sim) | Avg Tokens/Ep | Total Tokens (Cached) | Recovery Rate |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         (
             f"| {summary['num_episodes']} | {summary['success_rate']*100:.1f}% | "
             f"{summary['avg_stage_score']:.2f} | {summary['avg_steps']:.2f} | "
-            f"{summary['avg_vlm_calls']:.2f} | {summary['recovery_triggers']} | "
+            f"{summary['avg_vlm_calls']:.2f} | {summary.get('avg_duration_sec', 0):.1f}s "
+            f"({summary.get('avg_vlm_time_sec', 0):.1f}s / {summary.get('avg_sim_time_sec', 0):.1f}s) | "
+            f"{summary.get('avg_tokens_per_episode', 0):.0f} | "
+            f"{summary.get('total_tokens', 0)} ({summary.get('total_cached_tokens', 0)}) | "
             f"{summary['recovery_success_rate']*100:.1f}% |"
         ),
         "",

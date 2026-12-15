@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import resource
+import socket
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -47,6 +50,24 @@ class EpisodeResult:
     recovery_successes: int
     failure_reason: str
     duration_sec: float
+    # Extended telemetry (speed, tokens, hardware provenance)
+    vlm_time_sec: float = 0.0
+    sim_time_sec: float = 0.0
+    vlm_latency_mean_s: float = 0.0
+    vlm_latency_p50_s: float = 0.0
+    vlm_latency_p95_s: float = 0.0
+    vlm_latency_max_s: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    image_upload_kb: float = 0.0
+    sim_frames_recorded: int = 0
+    peak_rss_mb: float = 0.0
+    model_name: str = ""
+    render_backend: str = ""
+    hostname: str = ""
     raw_log_path: str = ""
     video_path: str = ""
     events: List[Dict[str, Any]] = field(default_factory=list)
@@ -119,7 +140,7 @@ class ClosedLoopAgent:
         save_keyframes_dir: Optional[Path] = None,
     ) -> EpisodeResult:
         t0 = time.time()
-        start_vlm_calls = self.vlm.call_count
+        self.vlm.reset_stats()
         events: List[Dict[str, Any]] = []
 
         obs = self.env.reset(seed=seed)
@@ -330,6 +351,11 @@ class ClosedLoopAgent:
         if video_path is not None and self.env.recorded_frames:
             saved_video = export_dual_camera_video(self.env.recorded_frames, video_path, fps=20)
 
+        total_dur = round(time.time() - t0, 3)
+        vstats = self.vlm.get_stats_summary()
+        sim_dur = round(max(0.0, total_dur - vstats["vlm_time_sec"]), 3)
+        peak_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+
         return EpisodeResult(
             episode_idx=episode_idx,
             seed=seed,
@@ -344,11 +370,28 @@ class ClosedLoopAgent:
             grasped_target=grasped_ever,
             stage_score=stage_score,
             steps=steps,
-            vlm_calls=self.vlm.call_count - start_vlm_calls,
+            vlm_calls=vstats["vlm_calls"],
             recovery_triggers=recovery_triggers,
             recovery_successes=recovery_successes,
             failure_reason="" if success else failure_reason,
-            duration_sec=round(time.time() - t0, 2),
+            duration_sec=total_dur,
+            vlm_time_sec=vstats["vlm_time_sec"],
+            sim_time_sec=sim_dur,
+            vlm_latency_mean_s=vstats["vlm_latency_mean_s"],
+            vlm_latency_p50_s=vstats["vlm_latency_p50_s"],
+            vlm_latency_p95_s=vstats["vlm_latency_p95_s"],
+            vlm_latency_max_s=vstats["vlm_latency_max_s"],
+            prompt_tokens=vstats["prompt_tokens"],
+            completion_tokens=vstats["completion_tokens"],
+            cached_tokens=vstats["cached_tokens"],
+            reasoning_tokens=vstats["reasoning_tokens"],
+            total_tokens=vstats["total_tokens"],
+            image_upload_kb=vstats["image_upload_kb"],
+            sim_frames_recorded=len(self.env.recorded_frames),
+            peak_rss_mb=peak_rss_mb,
+            model_name=self.vlm.config.model,
+            render_backend=os.environ.get("MUJOCO_GL", "default"),
+            hostname=socket.gethostname(),
             raw_log_path=str(log_path),
             video_path=saved_video,
             events=events,
