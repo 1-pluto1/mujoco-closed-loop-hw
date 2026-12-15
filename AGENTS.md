@@ -162,3 +162,23 @@ validation. List public pages in `docs-site/navigation.json`. See
 `docs/developer/documentation.md` and `docs/developer/docs-style.md`.
 Documentation dependencies are locked in `docs-site/`; do not change the
 runtime's `uv.lock` for them.
+
+## Local lab GPU authorization (course project, 2026-12-15)
+
+This checkout (`mujoco-closed-loop-hw`) is the course project "MuJoCo 桌面操作闭环控制".
+The machine owner explicitly authorized this checkout on 2026-12-15 to use the lab
+Lab-A40 server through the global `gpu-pool` CLI, as a project-specific exception to
+the non-research GPU prohibition in `/home/ubuntu/code/AGENTS.md` §2.
+
+Scope and limits:
+
+- All A40 work goes through `gpu-pool` from this repository (`.gpu-pool.toml` + gitignored
+  `env.sh`). Never use bare `ssh gpu` to grab cards or open remote tmux.
+- On the GPU host write only under `$MUJOCO_HW_SERVER_WORK` on NFS (`MuJoCoClosedLoopHW`;
+  repo checkout, envs, caches, outputs). Never write to `/`, `~`, `~/.cache` or `~/.local`
+  there; the system disk `/` is nearly full. `ORA_HOSTS_DIR` points at a host profile whose
+  `runtime_storage.tmp_root` is on NFS instead of `~/.cache/ora`.
+- The local GCP machine stays code editing, light tests and scheduling only; no heavy
+  DL stack or simulator runs locally.
+- This exception covers only this course project; other non-research directories remain
+  prohibited.
