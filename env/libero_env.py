@@ -163,11 +163,19 @@ def compute_shuffled_slots(
 
 
 def _ensure_libero_on_path() -> Path:
-    """Locate LIBERO package root (supports pip-installed LIBERO or LIBERO_ROOT)."""
-    # 1. Explicit LIBERO_ROOT takes priority when set
-    candidates: List[Path] = []
-    if os.environ.get("LIBERO_ROOT"):
-        candidates.append(Path(os.environ["LIBERO_ROOT"]).expanduser())
+    """Locate LIBERO package root (explicit LIBERO_ROOT takes priority over installed packages)."""
+    # 1. Explicit LIBERO_ROOT takes highest priority when set
+    env_root = os.environ.get("LIBERO_ROOT")
+    if env_root:
+        c = Path(env_root).expanduser().resolve()
+        if (c / "libero" / "libero").is_dir():
+            if str(c) not in sys.path:
+                sys.path.insert(0, str(c))
+            return c
+        raise RuntimeError(
+            f"LIBERO_ROOT={env_root!r} does not contain 'libero/libero'. "
+            "Point LIBERO_ROOT to a valid LIBERO checkout or unset it to use an installed package."
+        )
 
     # 2. Already installed in the active Python environment (e.g. `pip install -e ./LIBERO`)
     spec = importlib.util.find_spec("libero")
@@ -179,10 +187,10 @@ def _ensure_libero_on_path() -> Path:
 
     # 3. Common local checkout locations
     repo_root = Path(__file__).resolve().parents[1]
-    candidates.extend([
+    candidates: List[Path] = [
         repo_root / "third_party" / "LIBERO",
         Path.home() / "LIBERO",
-    ])
+    ]
     ora_sources = Path.home() / ".local" / "share" / "ora" / "sources"
     if ora_sources.exists():
         for p in sorted(ora_sources.glob("LIBERO-PRO-*")):
@@ -339,6 +347,41 @@ class LiberoTabletopEnv(TabletopEnv):
         sim.forward()
         return True
 
+    def _validate_scene_object_count(self) -> None:
+        """Enforce >=3 free-joint movable objects, a matched target, and >=1 distractor."""
+        min_objs = int(getattr(self.config, "min_tabletop_objects", 3))
+        if min_objs <= 0:
+            return
+        # Prefer exact free-joint movable bodies from MuJoCo sim so fixed fixtures never count.
+        env_obj = getattr(self, "_env", None)
+        sim = getattr(getattr(env_obj, "env", None), "sim", None)
+        if sim is not None and hasattr(getattr(sim, "model", None), "body_jntadr"):
+            movable_names = {name for _, name, _, _ in self._collect_movable_free_joints()}
+        else:
+            movable_names = set(self._initial_obj_z.keys())
+
+        if len(movable_names) < min_objs:
+            raise ValueError(
+                f"Scene has only {len(movable_names)} movable tabletop objects "
+                f"({sorted(movable_names)}), fewer than required min_tabletop_objects={min_objs}."
+            )
+        if not self._target_bodies:
+            raise ValueError(
+                "Could not resolve target object(s) from task BDDL; refusing to run rubric evaluation without a verified target."
+            )
+        matched_targets = movable_names & set(self._target_bodies)
+        if not matched_targets:
+            raise ValueError(
+                f"Parsed target_bodies={self._target_bodies} do not match any movable tabletop object "
+                f"in scene ({sorted(movable_names)})."
+            )
+        if min_objs >= 3:
+            distractors = movable_names - matched_targets
+            if not distractors:
+                raise ValueError(
+                    f"Scene has no distractor objects outside matched targets={sorted(matched_targets)}."
+                )
+
     def _record_private_layout_summary(self, shuffled: bool) -> None:
         sim = self._env.env.sim
         movable_names = list(self._initial_obj_z.keys())
@@ -466,6 +509,7 @@ class LiberoTabletopEnv(TabletopEnv):
 
         self._last_raw_obs = raw_obs
         self._initial_obj_z = self._private_object_z()
+        self._validate_scene_object_count()
         self._record_private_layout_summary(shuffled=shuffled)
         obs = self._wrap_obs(raw_obs)
         if self.config.record_video:
@@ -484,6 +528,7 @@ class LiberoTabletopEnv(TabletopEnv):
         action[:3] = np.clip(dpos, -1.0, 1.0)
         action[6] = float(np.clip(gripper, -1.0, 1.0))
         raw_obs, _, done, _ = self._env.step(action)
+        self.env_step_count += 1
         self._done = bool(done)
         self._last_raw_obs = raw_obs
         obs = self._wrap_obs(raw_obs)
@@ -494,10 +539,9 @@ class LiberoTabletopEnv(TabletopEnv):
     def check_stage(self) -> Tuple[bool, bool]:
         success = bool(self._env.check_success())
         lifted = success
-        if not lifted:
+        if not lifted and self._target_bodies:
             cur_z = self._private_object_z()
-            candidates = self._target_bodies if self._target_bodies else list(self._initial_obj_z.keys())
-            for name in candidates:
+            for name in self._target_bodies:
                 if name in self._initial_obj_z and name in cur_z:
                     if (cur_z[name] - self._initial_obj_z[name]) > _LIFT_THRESHOLD_M:
                         lifted = True

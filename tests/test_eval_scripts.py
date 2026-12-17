@@ -86,6 +86,7 @@ def test_run_15_episodes_cli_and_metadata(tmp_path: Path, monkeypatch: pytest.Mo
                 "grasped_target": True,
                 "stage_score": 100,
                 "steps": 4,
+                "sim_steps": 320,
                 "vlm_calls": 5,
                 "duration_sec": 12.5,
                 "vlm_time_sec": 4.0,
@@ -143,8 +144,11 @@ def test_run_15_episodes_cli_and_metadata(tmp_path: Path, monkeypatch: pytest.Mo
     assert sum_json["metadata"]["grasp_noise_std"] == pytest.approx(0.012)
     assert sum_json["metadata"]["wrist_servo"] is True
     assert sum_json["summary"]["avg_wrist_servo_adjustments"] == pytest.approx(2.0)
+    assert sum_json["summary"]["avg_sim_steps"] == pytest.approx(320.0)
+    assert "repo_git_rev" in sum_json["metadata"]
 
     sum_md = (tmp_path / "logs" / "unit_test_exp" / "summary.md").read_text(encoding="utf-8")
+    assert "Avg Steps (HL / Sim)" in sum_md
     assert "Shuffle Objects" in sum_md
     assert "Mass Scale" in sum_md
     assert "Grasp Noise Std" in sum_md
@@ -372,3 +376,74 @@ def test_build_demo_video_cards_and_manifest_compile(tmp_path: Path) -> None:
     meta = reader.get_meta_data()
     assert meta.get("size") == (1280, 720)
     reader.close()
+
+    # --strict-duration rejects videos outside [min_duration, max_duration]
+    with pytest.raises(ValueError, match="outside the required"):
+        build_demo_video.main(
+            [
+                "--manifest",
+                str(manifest),
+                "--output",
+                str(tmp_path / "strict_fail.mp4"),
+                "--fps",
+                "10",
+                "--strict-duration",
+                "--min-duration",
+                "120",
+                "--max-duration",
+                "180",
+            ]
+        )
+
+
+def test_build_demo_video_strict_emitted_frames_and_exact_padding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproduce Codex's exact P1-B & P1-C cases with fast in-memory mock writer & frames:
+    # 924 frames @ 20fps with 3 recovery freezes under default auto-pacing + strict_duration=True
+    dummy_frames = [np.zeros((16, 32, 3), dtype=np.uint8)] * 924
+    monkeypatch.setattr(build_demo_video, "_read_video_frames", lambda p: (dummy_frames, 20.0))
+    monkeypatch.setattr(build_demo_video, "render_title_card", lambda **kw: np.zeros((16, 32, 3), dtype=np.uint8))
+    monkeypatch.setattr(build_demo_video, "render_chapter_card", lambda *a, **kw: np.zeros((16, 32, 3), dtype=np.uint8))
+    monkeypatch.setattr(build_demo_video, "render_annotated_frame", lambda **kw: np.zeros((16, 32, 3), dtype=np.uint8))
+    monkeypatch.setattr(build_demo_video, "render_results_card", lambda *a, **kw: np.zeros((16, 32, 3), dtype=np.uint8))
+
+    emitted = {"count": 0}
+
+    class FakeWriter:
+        def append_data(self, _arr):
+            emitted["count"] += 1
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(build_demo_video.imageio, "get_writer", lambda *a, **kw: FakeWriter())
+
+    events = [
+        {"step": 0, "stage": "visual_grounding", "plan": {"target_name": "can", "goal_name": "basket"}},
+        {"step": 1, "stage": "verify_grasp", "attempt": 1, "vlm_verdict": {"status": "MISSED_GRASP", "reason": "miss"}},
+        {"step": 2, "stage": "recovery_action", "attempt": 1, "action": "OPEN_LIFT_REALIGN_RETRY"},
+        {"step": 3, "stage": "verify_grasp", "attempt": 2, "vlm_verdict": {"status": "WRONG_OBJECT", "reason": "wrong"}},
+        {"step": 4, "stage": "recovery_action", "attempt": 2, "action": "OPEN_LIFT_REALIGN_RETRY"},
+        {"step": 5, "stage": "verify_grasp", "attempt": 3, "vlm_verdict": {"status": "GRASPED", "reason": "ok"}},
+        {"step": 6, "stage": "verify_place", "cycle": 1, "vlm_verdict": {"status": "PLACED_SUCCESS", "reason": "done"}},
+    ]
+    clip = build_demo_video.ClipEntry(
+        video_path=tmp_path / "fake.mp4",
+        title="P1-C Probe",
+        chapter_badge="CH 01",
+        events=events,
+        episode_meta={"episode_idx": 1, "seed": 0, "stage_score": 100},
+    )
+    stats = build_demo_video.compile_demo_video(
+        clips=[clip],
+        results=[],
+        out_mp4=tmp_path / "out.mp4",
+        fps=20,
+        target_duration=150.0,
+        min_duration=120.0,
+        max_duration=180.0,
+        strict_duration=True,
+    )
+    assert stats["total_frames"] == emitted["count"]
+    assert 120.0 <= emitted["count"] / 20.0 <= 180.0

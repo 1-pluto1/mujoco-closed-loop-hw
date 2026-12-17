@@ -25,6 +25,7 @@ class EnvConfig:
     friction_scale: float = 1.0
     mass_scale: float = 1.0
     shuffle_objects: bool = True
+    min_tabletop_objects: int = 3
     record_video: bool = False
 
 
@@ -49,6 +50,7 @@ class TabletopEnv(ABC):
         self.config = config
         self.recorded_frames: List[Tuple[np.ndarray, np.ndarray, str, str]] = []
         self._current_subtitle: str = ""
+        self.env_step_count: int = 0
 
     def set_video_subtitle(self, subtitle: str) -> None:
         self._current_subtitle = subtitle
@@ -80,3 +82,4 @@ class TabletopEnv(ABC):
     def clear_recorded_frames(self) -> None:
         self.recorded_frames.clear()
         self._current_subtitle = ""
+        self.env_step_count = 0

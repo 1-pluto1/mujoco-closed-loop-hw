@@ -36,6 +36,28 @@ class AgentConfig:
     # Controllable seeded Gaussian XY perturbation (meters) on IK grasp execution
     grasp_noise_std_m: float = 0.0
     surface_depth_offset_m: float = 0.025
+    # Calibrated wrist-camera visual servoing parameters (default: LIBERO robot0_eye_in_hand).
+    # `wrist_servo_axis_map` holds (dx_from_dv_multiplier, dy_from_du_multiplier) on fixed dv->X, du->Y mapping.
+    wrist_servo_scale_m: float = 0.16
+    wrist_servo_max_delta_m: float = 0.045
+    wrist_servo_axis_map: tuple[float, float] = (-1.0, -1.0)
+    wrist_servo_calibrated_backends: tuple[str, ...] = ("libero",)
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.grasp_noise_std_m) or self.grasp_noise_std_m < 0.0:
+            raise ValueError(f"grasp_noise_std_m must be finite and >= 0, got {self.grasp_noise_std_m!r}")
+        if not math.isfinite(self.wrist_servo_scale_m) or self.wrist_servo_scale_m <= 0.0:
+            raise ValueError(f"wrist_servo_scale_m must be finite and > 0, got {self.wrist_servo_scale_m!r}")
+        if not math.isfinite(self.wrist_servo_max_delta_m) or self.wrist_servo_max_delta_m < 0.0:
+            raise ValueError(
+                f"wrist_servo_max_delta_m must be finite and >= 0, got {self.wrist_servo_max_delta_m!r}"
+            )
+        if len(self.wrist_servo_axis_map) != 2 or not all(
+            isinstance(v, (int, float)) and math.isfinite(float(v)) for v in self.wrist_servo_axis_map
+        ):
+            raise ValueError(
+                f"wrist_servo_axis_map must be a 2-tuple of finite numbers, got {self.wrist_servo_axis_map!r}"
+            )
 
 
 @dataclass
@@ -57,6 +79,7 @@ class EpisodeResult:
     recovery_triggers: int
     recovery_successes: int
     wrist_servo_adjustments: int = 0
+    sim_steps: int = 0
     failure_reason: str = ""
     duration_sec: float = 0.0
     mass_scale: float = 1.0
@@ -431,10 +454,12 @@ class ClosedLoopAgent:
                 offset_xy = self._sample_grasp_offset_xy(seed, place_cycle, attempt)
 
                 # Optional Wrist Visual Servoing: hover above target, refine XY from wrist crosshair before grasping
+                backend_name = str(getattr(self.env.config, "backend", "libero")).lower()
                 if (
                     self.config.wrist_servo
                     and self.config.mode == "closed_loop"
                     and self.vlm.config.camera_mode == "both"
+                    and backend_name in self.config.wrist_servo_calibrated_backends
                     and not (place_cycle == 1 and attempt == 1 and has_intentional_first_offset)
                 ):
                     self.env.set_video_subtitle(
@@ -447,11 +472,14 @@ class ClosedLoopAgent:
                     servo = self.vlm.wrist_align(obs_w.instruction, target_name, obs_w.wrist_rgb)
                     wxy = self._parse_xy_norm(servo.get("target_wrist_xy_norm"))
                     if servo.get("visible") and not servo.get("aligned") and wxy is not None:
-                        # Calibrated robot0_eye_in_hand axes: +u (right) = -Y_world, +v (down) = -X_world
+                        # Configurable wrist-camera pixel->world XY mapping (LIBERO default: +u=-Y, +v=-X)
                         du = (wxy[0] - 50.0) / 100.0
                         dv = (wxy[1] - 50.0) / 100.0
-                        dx_w = float(np.clip(-dv * 0.16, -0.045, 0.045))
-                        dy_w = float(np.clip(-du * 0.16, -0.045, 0.045))
+                        ax_x, ax_y = self.config.wrist_servo_axis_map
+                        scale = float(self.config.wrist_servo_scale_m)
+                        max_d = float(self.config.wrist_servo_max_delta_m)
+                        dx_w = float(np.clip(ax_x * dv * scale, -max_d, max_d))
+                        dy_w = float(np.clip(ax_y * du * scale, -max_d, max_d))
                         target_xyz[0] += dx_w
                         target_xyz[1] += dy_w
                         wrist_servo_adjustments += 1
@@ -460,6 +488,12 @@ class ClosedLoopAgent:
                             "stage": "wrist_visual_servo",
                             "attempt": attempt,
                             "servo": servo,
+                            "calibration": {
+                                "backend": backend_name,
+                                "scale_m": scale,
+                                "max_delta_m": max_d,
+                                "axis_map": [ax_x, ax_y],
+                            },
                             "delta_world_xy": [round(dx_w, 4), round(dy_w, 4)],
                             "refined_target_xyz": [round(float(v), 4) for v in target_xyz],
                         })
@@ -809,6 +843,7 @@ class ClosedLoopAgent:
             recovery_triggers=recovery_triggers,
             recovery_successes=recovery_successes,
             wrist_servo_adjustments=wrist_servo_adjustments,
+            sim_steps=int(getattr(self.env, "env_step_count", 0)),
             failure_reason="" if success else failure_reason,
             duration_sec=total_dur,
             mass_scale=mass_scale,

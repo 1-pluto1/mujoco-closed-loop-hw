@@ -702,3 +702,14 @@ def test_export_dual_camera_video_and_hud_overlay(tmp_path: Path) -> None:
     assert rendered.shape == (368, 512, 3)
     assert rendered[:44].max() > 150  # bright header text
     assert rendered[44 + 256 :].max() > 150  # bright badge & subtitle text
+
+
+def test_agent_config_validates_wrist_servo_and_noise_params() -> None:
+    with pytest.raises(ValueError, match="wrist_servo_scale_m"):
+        AgentConfig(wrist_servo_scale_m=0.0)
+    with pytest.raises(ValueError, match="wrist_servo_max_delta_m"):
+        AgentConfig(wrist_servo_max_delta_m=-0.01)
+    with pytest.raises(ValueError, match="wrist_servo_axis_map"):
+        AgentConfig(wrist_servo_axis_map=(1.0, float("nan")))
+    with pytest.raises(ValueError, match="grasp_noise_std_m"):
+        AgentConfig(grasp_noise_std_m=-0.1)

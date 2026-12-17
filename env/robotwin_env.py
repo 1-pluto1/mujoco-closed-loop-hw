@@ -68,6 +68,7 @@ class RoboTwinTabletopEnv(TabletopEnv):
         target = cur + dpos * 0.03
         if hasattr(self._task, "move_to_pose"):
             self._task.move_to_pose(target, gripper=gripper)
+            self.env_step_count += 1
         return self.get_observation()
 
     def check_stage(self) -> Tuple[bool, bool]:

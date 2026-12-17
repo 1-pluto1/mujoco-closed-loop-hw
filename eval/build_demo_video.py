@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -797,7 +798,7 @@ def compute_playback_speed(
         return 1.0
     desired_play_sec = max(10.0, target_duration - card_sec - total_freeze_sec)
     speed = raw_total / desired_play_sec
-    return max(0.60, min(1.25, speed))
+    return max(0.45, min(1.80, speed))
 
 
 def compile_demo_video(
@@ -814,6 +815,9 @@ def compile_demo_video(
     title_sec: float = 4.5,
     chapter_sec: float = 3.0,
     results_sec: float = 6.5,
+    min_duration: float = 120.0,
+    max_duration: float = 180.0,
+    strict_duration: bool = False,
     save_preview_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if not clips:
@@ -843,25 +847,110 @@ def compile_demo_video(
         manual_speed=manual_speed,
     )
 
-    # Pre-calculate exact total frames for global timestamp display
+    # Pre-calculate exact playback frames and deterministic freeze-trigger schedule
+    # so predicted frame count and emitted frame count are mathematically identical.
     clip_play_counts: List[int] = []
     clip_freeze_counts: List[List[int]] = []
+    clip_freeze_triggers: List[Dict[int, List[int]]] = []
     for (_, frames, src_fps, segs), raw_d in zip(loaded_clips, raw_durations):
         n_play = max(1, int(round((raw_d / speed) * fps)))
         clip_play_counts.append(n_play)
-        clip_freeze_counts.append([int(round(s.freeze_sec * fps)) for s in segs])
+        f_counts = [int(round(s.freeze_sec * fps)) for s in segs]
+        clip_freeze_counts.append(f_counts)
+
+        # Compute active segment index per playback frame k
+        k_progs = [k / max(1, n_play - 1) for k in range(n_play)]
+        k_active: List[int] = []
+        for prog in k_progs:
+            act = len(segs) - 1
+            for si, seg in enumerate(segs):
+                if seg.t_start <= prog <= seg.t_end:
+                    act = si
+                    break
+            k_active.append(act)
+
+        trig_map: Dict[int, List[int]] = {}
+        for si, seg in enumerate(segs):
+            if f_counts[si] <= 0:
+                continue
+            mid_t = 0.5 * (seg.t_start + seg.t_end)
+            chosen_k: Optional[int] = None
+            for k in range(n_play):
+                if k_active[k] == si and k_progs[k] >= mid_t:
+                    chosen_k = k
+                    break
+            if chosen_k is None:
+                for k in range(n_play):
+                    if k_progs[k] >= mid_t:
+                        chosen_k = k
+                        break
+            if chosen_k is None:
+                chosen_k = n_play - 1
+            trig_map.setdefault(chosen_k, []).append(si)
+        clip_freeze_triggers.append(trig_map)
 
     title_frames = max(1, int(round(title_sec * fps)))
-    chapter_frames = max(1, int(round(chapter_sec * fps)))
+    chapter_frames_list = [max(1, int(round(chapter_sec * fps))) for _ in loaded_clips]
     results_frames = max(1, int(round(results_sec * fps)))
-    total_out_frames = (
-        title_frames
-        + len(loaded_clips) * chapter_frames
-        + sum(clip_play_counts)
-        + sum(sum(fc) for fc in clip_freeze_counts)
-        + results_frames
-    )
+
+    def _compute_total_frames() -> int:
+        return (
+            title_frames
+            + sum(chapter_frames_list)
+            + sum(clip_play_counts)
+            + sum(sum(fc) for fc in clip_freeze_counts)
+            + results_frames
+        )
+
+    # Exact integer-frame padding when auto-pacing is slightly below min_duration (zero rounding loss).
+    min_frames = math.ceil(min_duration * fps)
+    max_frames = math.floor(max_duration * fps)
+    if manual_speed is None and strict_duration and _compute_total_frames() < min_frames:
+        deficit = min_frames - _compute_total_frames()
+
+        # 1. Distribute across scheduled freeze callouts first (up to +2.0s each)
+        freeze_slots = [
+            (ci, si)
+            for ci, trig_map in enumerate(clip_freeze_triggers)
+            for sis in trig_map.values()
+            for si in sis
+            if clip_freeze_counts[ci][si] > 0
+        ]
+        if deficit > 0 and freeze_slots:
+            freeze_cap = int(round(2.0 * fps))
+            max_add_total = min(deficit, freeze_cap * len(freeze_slots))
+            q, rem = divmod(max_add_total, len(freeze_slots))
+            for idx_slot, (ci, si) in enumerate(freeze_slots):
+                add_f = q + (1 if idx_slot < rem else 0)
+                clip_freeze_counts[ci][si] += add_f
+                deficit -= add_f
+
+        # 2. Distribute remaining deficit across title, results, and chapter cards up to caps
+        if deficit > 0:
+            add_title = min(deficit, int(round(3.0 * fps)))
+            title_frames += add_title
+            deficit -= add_title
+        if deficit > 0:
+            add_res = min(deficit, int(round(4.0 * fps)))
+            results_frames += add_res
+            deficit -= add_res
+        if deficit > 0 and chapter_frames_list:
+            chap_cap = int(round(2.5 * fps))
+            max_chap_total = min(deficit, chap_cap * len(chapter_frames_list))
+            q, rem = divmod(max_chap_total, len(chapter_frames_list))
+            for ci in range(len(chapter_frames_list)):
+                add_f = q + (1 if ci < rem else 0)
+                chapter_frames_list[ci] += add_f
+                deficit -= add_f
+
+    total_out_frames = _compute_total_frames()
     total_time_s = total_out_frames / fps
+    if strict_duration and (total_out_frames < min_frames or total_out_frames > max_frames):
+        raise ValueError(
+            f"Compiled demo video duration {total_time_s:.2f}s is outside the required "
+            f"[{min_duration:.0f}s, {max_duration:.0f}s] window (clips={len(loaded_clips)}, speed={speed:.2f}x). "
+            "Record additional clips or adjust --target-duration / --speed."
+        )
 
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     if save_preview_dir is not None:
@@ -893,17 +982,16 @@ def compile_demo_video(
             frame_counter += 1
 
         # 2. Chapters + Annotated Clips
-        for (entry, frames, _src_fps, segs), n_play, f_counts in zip(
-            loaded_clips, clip_play_counts, clip_freeze_counts
+        for (entry, frames, _src_fps, segs), chap_frames, n_play, f_counts, trig_map in zip(
+            loaded_clips, chapter_frames_list, clip_play_counts, clip_freeze_counts, clip_freeze_triggers
         ):
             chap_img = render_chapter_card(entry, segs, width=width, height=height)
             chap_arr = np.asarray(chap_img)
-            for _ in range(chapter_frames):
+            for _ in range(chap_frames):
                 writer.append_data(chap_arr)
                 frame_counter += 1
 
             n_src = len(frames)
-            triggered_freezes = set()
             for k in range(n_play):
                 prog = k / max(1, n_play - 1)
                 src_idx = min(n_src - 1, int(k * (n_src / n_play)))
@@ -935,15 +1023,17 @@ def compile_demo_video(
                 writer.append_data(np.asarray(ann_img))
                 frame_counter += 1
 
-                # Freeze-frame callout when entering the middle of a highlighted VLM moment
-                mid_t = 0.5 * (active_seg.t_start + active_seg.t_end)
-                if active_idx not in triggered_freezes and f_counts[active_idx] > 0 and prog >= mid_t:
-                    triggered_freezes.add(active_idx)
+                # Emit pre-scheduled freeze-frame callout(s) at deterministic playback index k
+                for fr_si in trig_map.get(k, []):
+                    fr_count = f_counts[fr_si]
+                    if fr_count <= 0:
+                        continue
+                    fr_seg = segs[fr_si]
                     fr_img = render_annotated_frame(
                         src_frame=frames[src_idx],
                         entry=entry,
                         segments=segs,
-                        active_seg=active_seg,
+                        active_seg=fr_seg,
                         clip_progress=prog,
                         global_time_s=frame_counter / fps,
                         total_time_s=total_time_s,
@@ -957,7 +1047,7 @@ def compile_demo_video(
                         saved_previews.append(str(cp))
                         captured_clip_preview = True
                     fr_arr = np.asarray(fr_img)
-                    for _ in range(f_counts[active_idx]):
+                    for _ in range(fr_count):
                         writer.append_data(fr_arr)
                         frame_counter += 1
 
@@ -969,6 +1059,17 @@ def compile_demo_video(
             frame_counter += 1
     finally:
         writer.close()
+
+    actual_dur = frame_counter / fps
+    if strict_duration and (frame_counter < min_frames or frame_counter > max_frames):
+        try:
+            out_mp4.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValueError(
+            f"Emitted demo video duration {actual_dur:.2f}s ({frame_counter} frames) violates strict "
+            f"[{min_duration:.0f}s, {max_duration:.0f}s] requirement."
+        )
 
     return {
         "output": str(out_mp4),
@@ -993,6 +1094,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--logs-dir", type=Path, default=REPO_ROOT / "logs")
     parser.add_argument("--results-dirs", nargs="*", default=None, help="Specific logs/<exp_id> dirs for closing table")
     parser.add_argument("--target-duration", type=float, default=150.0, help="Target duration in seconds (default: 150s)")
+    parser.add_argument("--min-duration", type=float, default=120.0, help="Min allowed duration when --strict-duration is set")
+    parser.add_argument("--max-duration", type=float, default=180.0, help="Max allowed duration when --strict-duration is set")
+    parser.add_argument(
+        "--strict-duration",
+        action="store_true",
+        help="Fail if compiled video duration falls outside [--min-duration, --max-duration]",
+    )
     parser.add_argument("--speed", type=float, default=None, help="Override playback speed multiplier (default: auto)")
     parser.add_argument("--fps", type=int, default=20)
     parser.add_argument("--width", type=int, default=1280)
@@ -1038,6 +1146,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         height=args.height,
         target_duration=args.target_duration,
         manual_speed=args.speed,
+        min_duration=args.min_duration,
+        max_duration=args.max_duration,
+        strict_duration=args.strict_duration,
         save_preview_dir=args.save_preview_dir,
     )
     print(

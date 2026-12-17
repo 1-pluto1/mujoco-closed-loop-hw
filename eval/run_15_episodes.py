@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +38,7 @@ def summarize(records: list) -> dict:
             "success_rate": 0.0,
             "avg_stage_score": 0.0,
             "avg_steps": 0.0,
+            "avg_sim_steps": 0.0,
             "avg_vlm_calls": 0.0,
             "avg_duration_sec": 0.0,
             "avg_vlm_time_sec": 0.0,
@@ -49,6 +52,7 @@ def summarize(records: list) -> dict:
     succ = sum(1 for r in records if r["success"])
     avg_score = sum(r["stage_score"] for r in records) / n
     avg_steps = sum(r["steps"] for r in records) / n
+    avg_sim_steps = sum(r.get("sim_steps", 0) for r in records) / n
     avg_vlm = sum(r["vlm_calls"] for r in records) / n
     avg_dur = sum(r.get("duration_sec", 0.0) for r in records) / n
     avg_vlm_t = sum(r.get("vlm_time_sec", 0.0) for r in records) / n
@@ -66,6 +70,7 @@ def summarize(records: list) -> dict:
         "success_rate": round(succ / n, 4),
         "avg_stage_score": round(avg_score, 2),
         "avg_steps": round(avg_steps, 2),
+        "avg_sim_steps": round(avg_sim_steps, 1),
         "avg_vlm_calls": round(avg_vlm, 2),
         "avg_duration_sec": round(avg_dur, 2),
         "avg_vlm_time_sec": round(avg_vlm_t, 2),
@@ -83,7 +88,36 @@ def summarize(records: list) -> dict:
     }
 
 
-def build_run_metadata(args: argparse.Namespace) -> dict:
+def _git_short_rev(path: Path) -> str:
+    """Return short HEAD SHA only if `path` itself is the git repository top-level."""
+    try:
+        resolved = path.resolve()
+        top = subprocess.check_output(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            text=True,
+        ).strip()
+        if Path(top).resolve() != resolved:
+            return ""
+        out = subprocess.check_output(
+            ["git", "-C", str(resolved), "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            text=True,
+        )
+        return out.strip()
+    except Exception:
+        return ""
+
+
+def build_run_metadata(args: argparse.Namespace, libero_root: Path | None = None) -> dict:
+    libero_rev = ""
+    candidate_root = libero_root
+    if candidate_root is None and os.environ.get("LIBERO_ROOT"):
+        candidate_root = Path(os.environ["LIBERO_ROOT"]).expanduser()
+    if candidate_root is not None and candidate_root.is_dir():
+        libero_rev = _git_short_rev(candidate_root)
     return {
         "backend": args.backend,
         "suite": args.suite,
@@ -102,6 +136,8 @@ def build_run_metadata(args: argparse.Namespace) -> dict:
         "max_retries": args.max_retries,
         "max_steps": args.max_steps,
         "camera_size": args.camera_size,
+        "repo_git_rev": _git_short_rev(REPO_ROOT),
+        "libero_git_rev": libero_rev,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -124,11 +160,11 @@ def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, recor
         "",
         "## Aggregate Metrics",
         "",
-        "| Episodes | Success Rate | Avg Score | Avg Steps | Avg VLM Calls | Avg Time (VLM / Sim) | Avg Tokens/Ep | Total Tokens (Cached) | Recovery Rate |",
+        "| Episodes | Success Rate | Avg Score | Avg Steps (HL / Sim) | Avg VLM Calls | Avg Time (VLM / Sim) | Avg Tokens/Ep | Total Tokens (Cached) | Recovery Rate |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         (
             f"| {summary['num_episodes']} | {summary['success_rate']*100:.1f}% | "
-            f"{summary['avg_stage_score']:.2f} | {summary['avg_steps']:.2f} | "
+            f"{summary['avg_stage_score']:.2f} | {summary['avg_steps']:.2f} / {summary.get('avg_sim_steps', 0):.0f} | "
             f"{summary['avg_vlm_calls']:.2f} | {summary.get('avg_duration_sec', 0):.1f}s "
             f"({summary.get('avg_vlm_time_sec', 0):.1f}s / {summary.get('avg_sim_time_sec', 0):.1f}s) | "
             f"{summary.get('avg_tokens_per_episode', 0):.0f} | "
@@ -138,13 +174,13 @@ def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, recor
         "",
         "## Per-Episode Results",
         "",
-        "| Ep | Seed | Success | Grasped | Score | Steps | VLM Calls | Recovery (ok/trig) | Failure Reason |",
+        "| Ep | Seed | Success | Grasped | Score | Steps (HL/Sim) | VLM Calls | Recovery (ok/trig) | Failure Reason |",
         "|---:|---:|:---:|:---:|---:|---:|---:|:---:|---|",
     ]
     for r in records:
         lines.append(
             f"| {r['episode_idx']:02d} | {r['seed']} | {'Y' if r['success'] else 'N'} | "
-            f"{'Y' if r['grasped_target'] else 'N'} | {r['stage_score']} | {r['steps']} | "
+            f"{'Y' if r['grasped_target'] else 'N'} | {r['stage_score']} | {r['steps']}/{r.get('sim_steps', 0)} | "
             f"{r['vlm_calls']} | {r['recovery_successes']}/{r['recovery_triggers']} | "
             f"{r['failure_reason'] or '-'} |"
         )
@@ -274,7 +310,11 @@ def main(argv: list[str] | None = None) -> int:
         env.close()
 
     summary = summarize(records)
-    metadata = build_run_metadata(args)
+    active_libero_root = getattr(env, "libero_root", None)
+    metadata = build_run_metadata(
+        args,
+        libero_root=Path(active_libero_root) if active_libero_root is not None else None,
+    )
     (log_dir / "summary.json").write_text(
         json.dumps(
             {"experiment": exp_id, "metadata": metadata, "summary": summary, "episodes": records},

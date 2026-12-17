@@ -10,6 +10,7 @@ import json
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List
 from unittest.mock import MagicMock
 
@@ -328,13 +329,59 @@ def test_check_stage_rejects_distractor_lift_and_accepts_target_lift() -> None:
     assert env.check_stage() == (True, True)
 
 
-def test_check_stage_clean_fallback_when_no_target_parsed() -> None:
+def test_check_stage_denies_credit_when_no_target_parsed() -> None:
     env = _make_stub_libero_env(target_bodies=[])
     env._env = MagicMock()
     env._env.check_success.return_value = False
     env._initial_obj_z = {"milk_1_main": 0.02}
     env._private_object_z = lambda: {"milk_1_main": 0.08}
-    assert env.check_stage() == (True, False)
+    # Never award 50-pt lift credit to an unverified object when target parsing returned [].
+    assert env.check_stage() == (False, False)
+    env._env.check_success.return_value = True
+    assert env.check_stage() == (True, True)
+
+
+def test_validate_scene_object_count_enforces_rubric() -> None:
+    # 1. <3 movable objects rejected
+    env = _make_stub_libero_env(target_bodies=["tomato_sauce_1_main"])
+    env._initial_obj_z = {"tomato_sauce_1_main": 0.02, "milk_1_main": 0.02}
+    with pytest.raises(ValueError, match="fewer than required min_tabletop_objects=3"):
+        env._validate_scene_object_count()
+
+    # 2. Empty target_bodies rejected
+    env_empty = _make_stub_libero_env(target_bodies=[])
+    env_empty._initial_obj_z = {"a_main": 0.02, "b_main": 0.02, "c_main": 0.02}
+    with pytest.raises(ValueError, match="Could not resolve target object"):
+        env_empty._validate_scene_object_count()
+
+    # 3. Unmatched target_bodies rejected
+    env_unmatched = _make_stub_libero_env(target_bodies=["missing_can_1_main"])
+    env_unmatched._initial_obj_z = {"a_main": 0.02, "b_main": 0.02, "c_main": 0.02}
+    with pytest.raises(ValueError, match="do not match any movable tabletop object"):
+        env_unmatched._validate_scene_object_count()
+
+    # 4. All-target (zero distractor) scene rejected
+    env_no_dist = _make_stub_libero_env(target_bodies=["a_main", "b_main", "c_main"])
+    env_no_dist._initial_obj_z = {"a_main": 0.02, "b_main": 0.02, "c_main": 0.02}
+    with pytest.raises(ValueError, match="no distractor objects"):
+        env_no_dist._validate_scene_object_count()
+
+    # 5. Fixed fixture (no free joint) does NOT count toward movable objects when sim is present
+    body_names = ["world", "cabinet_1_main", "tomato_sauce_1_main", "milk_1_main"]
+    sim = _FakeSim(body_names, free_bodies={"tomato_sauce_1_main", "milk_1_main"})
+    env_fix = _make_stub_libero_env(target_bodies=["tomato_sauce_1_main"])
+    env_fix._env = SimpleNamespace(env=SimpleNamespace(sim=sim))
+    env_fix._initial_obj_z = {"cabinet_1_main": 0.5, "tomato_sauce_1_main": 0.02, "milk_1_main": 0.02}
+    with pytest.raises(ValueError, match="fewer than required min_tabletop_objects=3"):
+        env_fix._validate_scene_object_count()
+
+    # 6. >=3 free-joint movable objects with matched target + distractors passes cleanly
+    env._initial_obj_z = {
+        "tomato_sauce_1_main": 0.02,
+        "milk_1_main": 0.02,
+        "butter_1_main": 0.02,
+    }
+    env._validate_scene_object_count()
 
 
 # ---------------------------------------------------------------------------

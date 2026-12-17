@@ -41,12 +41,33 @@ if [[ "$CHECK_ONLY" -eq 0 ]]; then
 
   if [[ "$WITH_LIBERO" -eq 1 ]]; then
     LIBERO_DIR="$REPO_ROOT/third_party/LIBERO"
-    if [[ ! -d "$LIBERO_DIR" ]]; then
-      echo "[setup] Cloning LIBERO into $LIBERO_DIR ..."
+    LIBERO_REPO="${LIBERO_REPO:-https://github.com/Lifelong-Robot-Learning/LIBERO.git}"
+    LIBERO_REF="${LIBERO_REF:-8f1084e3132a39270c3a13ebe37270a43ece2a01}"
+    if [[ ! -e "$LIBERO_DIR" ]]; then
+      echo "[setup] Cloning pinned LIBERO ($LIBERO_REF) into $LIBERO_DIR ..."
       mkdir -p "$REPO_ROOT/third_party"
-      git clone --depth 1 https://github.com/Lifelong-Robot-Learning/LIBERO.git "$LIBERO_DIR"
+      git init "$LIBERO_DIR"
+      git -C "$LIBERO_DIR" remote add origin "$LIBERO_REPO"
+      git -C "$LIBERO_DIR" fetch --depth 1 origin "$LIBERO_REF"
+      git -C "$LIBERO_DIR" checkout --detach FETCH_HEAD
+    else
+      if [[ ! -d "$LIBERO_DIR/.git" ]]; then
+        echo "[setup] Error: $LIBERO_DIR exists without .git (incomplete clone). Remove it and re-run." >&2
+        exit 1
+      fi
+      if [[ -n "$(git -C "$LIBERO_DIR" status --porcelain)" ]]; then
+        echo "[setup] Error: $LIBERO_DIR has uncommitted changes; refusing to overwrite." >&2
+        exit 1
+      fi
+      CUR_REV="$(git -C "$LIBERO_DIR" rev-parse HEAD 2>/dev/null || true)"
+      if [[ "$CUR_REV" != "$LIBERO_REF" ]]; then
+        echo "[setup] Updating $LIBERO_DIR ($CUR_REV -> $LIBERO_REF) ..."
+        git -C "$LIBERO_DIR" remote set-url origin "$LIBERO_REPO" 2>/dev/null || git -C "$LIBERO_DIR" remote add origin "$LIBERO_REPO"
+        git -C "$LIBERO_DIR" fetch --depth 1 origin "$LIBERO_REF"
+        git -C "$LIBERO_DIR" checkout --detach FETCH_HEAD
+      fi
     fi
-    echo "[setup] Installing LIBERO editable (--no-deps) ..."
+    echo "[setup] Installing LIBERO editable (--no-deps) at $(git -C "$LIBERO_DIR" rev-parse --short HEAD) ..."
     "$VENV_DIR/bin/pip" install -e "$LIBERO_DIR" --no-deps
   fi
 fi
@@ -78,6 +99,12 @@ has_key = any(os.environ.get(k) for k in ("VLM_API_KEY", "DEEPSEEK_LOW_API_KEY",
 print(f"VLM API Key  : {'SET' if has_key else 'NOT SET (copy .env.example -> .env)'}")
 print(f"LIBERO_ROOT  : {os.environ.get('LIBERO_ROOT', '(auto-detect)')}")
 print(f"MUJOCO_GL    : {os.environ.get('MUJOCO_GL', '(auto-detect)')}")
+try:
+    import subprocess
+    rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+    print(f"Repo Git Rev : {rev}")
+except Exception:
+    pass
 PYEOF
 
 if [[ ! -f "$REPO_ROOT/.env" ]]; then

@@ -87,6 +87,7 @@ fi
 VIDEO_CMD=(
   "$PY" "$REPO_ROOT/eval/build_demo_video.py"
   --auto
+  --strict-duration
   --output "$DEMO_OUT"
 )
 

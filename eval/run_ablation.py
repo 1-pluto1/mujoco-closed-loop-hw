@@ -158,7 +158,7 @@ def format_comparison_markdown(
         "",
         (
             "| Group | Mode | Camera | Friction | Mass | Shuffle | Episodes | Success Rate | "
-            "Avg Stage Score | Avg Steps | Recovery Rate | Avg Time | Avg Tokens |"
+            "Avg Stage Score | Avg Steps (HL/Sim) | Recovery Rate | Avg Time | Avg Tokens |"
         ),
         "|---|---|---|---:|---:|:---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -167,7 +167,8 @@ def format_comparison_markdown(
         lines.append(
             f"| {group.label} | `{mode_disp}` | `{group.camera_mode}` | {group.friction_scale:.2f} | "
             f"{group.mass_scale:.2f} | {'Y' if args.shuffle_objects else 'N'} | {s['num_episodes']} | "
-            f"{s['success_rate']*100:.1f}% | {s['avg_stage_score']:.2f} | {s['avg_steps']:.2f} | "
+            f"{s['success_rate']*100:.1f}% | {s['avg_stage_score']:.2f} | "
+            f"{s['avg_steps']:.2f} / {s.get('avg_sim_steps', 0.0):.0f} | "
             f"{s['recovery_success_rate']*100:.1f}% | {s.get('avg_duration_sec', 0.0):.1f}s | "
             f"{s.get('avg_tokens_per_episode', 0.0):.0f} |"
         )
