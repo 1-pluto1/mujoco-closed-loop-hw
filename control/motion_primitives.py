@@ -110,6 +110,7 @@ class MotionPrimitives:
         goal_xyz: np.ndarray,
         clearance_z: float = 0.30,
         release_z_offset: float = 0.10,
+        release_hold_steps: int = 18,
         label_prefix: str = "place",
     ) -> Observation:
         """Carry held object over distractors to goal container, descend, release, and retreat."""
@@ -122,7 +123,7 @@ class MotionPrimitives:
             tol=0.015,
             label=f"{label_prefix}_lower",
         )
-        self.hold_gripper(-1.0, steps=18, label=f"{label_prefix}_release")
+        self.hold_gripper(-1.0, steps=int(release_hold_steps), label=f"{label_prefix}_release")
         obs = self.move_to(
             np.array([goal_xy[0], goal_xy[1], clearance_z]),
             gripper=-1.0,
@@ -136,8 +137,9 @@ class MotionPrimitives:
         """Recovery primitive: open gripper and lift cleanly above the table."""
         self.hold_gripper(-1.0, steps=12, label="recovery_open")
         obs = self.env.get_observation()
+        safe_z = max(float(clearance_z), float(obs.eef_pos[2]))
         return self.move_to(
-            np.array([obs.eef_pos[0], obs.eef_pos[1], clearance_z]),
+            np.array([obs.eef_pos[0], obs.eef_pos[1], safe_z]),
             gripper=-1.0,
             max_steps=50,
             tol=0.02,

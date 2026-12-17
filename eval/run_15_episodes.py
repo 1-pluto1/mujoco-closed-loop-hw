@@ -37,6 +37,11 @@ def summarize(records: list) -> dict:
             "avg_stage_score": 0.0,
             "avg_steps": 0.0,
             "avg_vlm_calls": 0.0,
+            "avg_duration_sec": 0.0,
+            "avg_vlm_time_sec": 0.0,
+            "avg_sim_time_sec": 0.0,
+            "avg_tokens_per_episode": 0.0,
+            "avg_wrist_servo_adjustments": 0.0,
             "recovery_triggers": 0,
             "recovery_successes": 0,
             "recovery_success_rate": 0.0,
@@ -48,6 +53,7 @@ def summarize(records: list) -> dict:
     avg_dur = sum(r.get("duration_sec", 0.0) for r in records) / n
     avg_vlm_t = sum(r.get("vlm_time_sec", 0.0) for r in records) / n
     avg_sim_t = sum(r.get("sim_time_sec", 0.0) for r in records) / n
+    avg_servo = sum(r.get("wrist_servo_adjustments", 0) for r in records) / n
     tot_prompt = sum(r.get("prompt_tokens", 0) for r in records)
     tot_comp = sum(r.get("completion_tokens", 0) for r in records)
     tot_cached = sum(r.get("cached_tokens", 0) for r in records)
@@ -65,6 +71,7 @@ def summarize(records: list) -> dict:
         "avg_vlm_time_sec": round(avg_vlm_t, 2),
         "avg_sim_time_sec": round(avg_sim_t, 2),
         "avg_tokens_per_episode": round(tot_tokens / n, 1),
+        "avg_wrist_servo_adjustments": round(avg_servo, 2),
         "total_prompt_tokens": tot_prompt,
         "total_completion_tokens": tot_comp,
         "total_cached_tokens": tot_cached,
@@ -76,12 +83,43 @@ def summarize(records: list) -> dict:
     }
 
 
+def build_run_metadata(args: argparse.Namespace) -> dict:
+    return {
+        "backend": args.backend,
+        "suite": args.suite,
+        "task_id": args.task_id,
+        "robotwin_task": args.robotwin_task,
+        "mode": args.mode,
+        "camera_mode": args.camera_mode,
+        "wrist_servo": bool(args.wrist_servo),
+        "episodes": args.episodes,
+        "start_seed": args.start_seed,
+        "friction_scale": args.friction_scale,
+        "mass_scale": args.mass_scale,
+        "shuffle_objects": bool(args.shuffle_objects),
+        "grasp_noise_std": args.grasp_noise_std,
+        "first_grasp_offset": [float(args.first_grasp_offset[0]), float(args.first_grasp_offset[1])],
+        "max_retries": args.max_retries,
+        "max_steps": args.max_steps,
+        "camera_size": args.camera_size,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
 def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, records: list, out_md: Path) -> None:
+    task_desc = f"{args.suite}/{args.task_id}" if args.backend == "libero" else args.robotwin_task
     lines = [
         f"# Evaluation Summary: `{exp_id}`",
         "",
-        f"- **Backend**: `{args.backend}` | **Suite/Task**: `{args.suite}/{args.task_id}` | **Mode**: `{args.mode}`",
-        f"- **Camera**: `{args.camera_mode}` | **Friction**: `{args.friction_scale}` | **First-Grasp Offset**: `{args.first_grasp_offset}`",
+        f"- **Backend**: `{args.backend}` | **Suite/Task**: `{task_desc}` | **Mode**: `{args.mode}`",
+        (
+            f"- **Camera**: `{args.camera_mode}` (`{args.camera_size}px`) | "
+            f"**Wrist Servo**: `{bool(args.wrist_servo)}` | **Shuffle Objects**: `{bool(args.shuffle_objects)}`"
+        ),
+        (
+            f"- **Friction**: `{args.friction_scale}` | **Mass Scale**: `{args.mass_scale}` | "
+            f"**First-Grasp Offset**: `{args.first_grasp_offset}` | **Grasp Noise Std**: `{args.grasp_noise_std}`"
+        ),
         f"- **Generated At**: `{datetime.now().isoformat(timespec='seconds')}`",
         "",
         "## Aggregate Metrics",
@@ -113,7 +151,7 @@ def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, recor
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run 15 randomized episodes with VLM closed-loop control.")
     parser.add_argument("--backend", default="libero", choices=["libero", "robotwin"])
     parser.add_argument("--suite", default="libero_object")
@@ -126,6 +164,18 @@ def main() -> int:
     parser.add_argument("--start-seed", type=int, default=0)
     parser.add_argument("--friction-scale", type=float, default=1.0)
     parser.add_argument("--mass-scale", type=float, default=1.0)
+    parser.add_argument(
+        "--shuffle-objects",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Shuffle tabletop objects per episode (default: True)",
+    )
+    parser.add_argument(
+        "--grasp-noise-std",
+        type=float,
+        default=0.0,
+        help="Controllable seeded Gaussian XY perturbation std (m) on IK grasp execution",
+    )
     parser.add_argument(
         "--first-grasp-offset",
         type=float,
@@ -141,10 +191,23 @@ def main() -> int:
     parser.add_argument("--record-first-n", type=int, default=0, help="Only record MP4 videos for the first N episodes")
     parser.add_argument("--save-keyframes", action="store_true", help="Save keyframe PNGs under logs/<exp_id>/keyframes/")
     parser.add_argument("--exp-id", default="")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     task_label = f"{args.suite}_t{args.task_id}" if args.backend == "libero" else args.robotwin_task
-    exp_id = args.exp_id or f"{args.backend}_{task_label}_{args.mode}_{args.camera_mode}_f{args.friction_scale}"
+    if args.exp_id:
+        exp_id = args.exp_id
+    else:
+        exp_id = f"{args.backend}_{task_label}_{args.mode}_{args.camera_mode}_f{args.friction_scale}_m{args.mass_scale}"
+        if not args.shuffle_objects:
+            exp_id += "_noshuffle"
+        if args.wrist_servo:
+            exp_id += "_wservo"
+        if args.grasp_noise_std > 0:
+            exp_id += f"_n{args.grasp_noise_std}"
     log_dir = REPO_ROOT / "logs" / exp_id
     log_dir.mkdir(parents=True, exist_ok=True)
     keyframes_dir = (log_dir / "keyframes") if args.save_keyframes else None
@@ -157,6 +220,7 @@ def main() -> int:
         camera_size=args.camera_size,
         friction_scale=args.friction_scale,
         mass_scale=args.mass_scale,
+        shuffle_objects=args.shuffle_objects,
         record_video=bool(args.record_video or args.record_first_n > 0),
     )
     env = make_env(env_cfg)
@@ -170,12 +234,17 @@ def main() -> int:
             max_grasp_retries=args.max_retries,
             max_total_steps=args.max_steps,
             first_grasp_offset_xy=(args.first_grasp_offset[0], args.first_grasp_offset[1]),
+            grasp_noise_std_m=args.grasp_noise_std,
         ),
     )
 
     records = []
     try:
-        print(f"[eval] Running {args.episodes} episodes -> {log_dir} (camera={args.camera_size}px)")
+        print(
+            f"[eval] Running {args.episodes} episodes -> {log_dir} "
+            f"(camera={args.camera_size}px, shuffle={args.shuffle_objects}, "
+            f"mass={args.mass_scale}, grasp_noise={args.grasp_noise_std}, wrist_servo={args.wrist_servo})"
+        )
         for idx in range(1, args.episodes + 1):
             seed = args.start_seed + idx - 1
             want_vid = args.record_video or (args.record_first_n > 0 and idx <= args.record_first_n)
@@ -205,8 +274,14 @@ def main() -> int:
         env.close()
 
     summary = summarize(records)
+    metadata = build_run_metadata(args)
     (log_dir / "summary.json").write_text(
-        json.dumps({"experiment": exp_id, "summary": summary, "episodes": records}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps(
+            {"experiment": exp_id, "metadata": metadata, "summary": summary, "episodes": records},
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     write_summary_md(exp_id, args, summary, records, log_dir / "summary.md")

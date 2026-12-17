@@ -8,8 +8,6 @@
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -59,8 +57,11 @@ def unproject_norm_xy_to_world(
         T_w_c: (4, 4) camera-to-world homogeneous matrix.
         surface_offset_m: Small offset along viewing ray from front surface into object center.
         patch_radius: Median depth patch half-size for robustness against edge pixels.
-        is_upright_rotated_180: True for MuJoCo/robosuite images flipped via [::-1, ::-1].
+        is_upright_rotated_180: Deprecated compatibility argument (ignored). Both LIBERO
+            (flipped upright via ``[::-1, :]``) and RoboTwin already provide upright RGB-D
+            images using direct OpenCV pixel conventions matching ``K`` and ``T_w_c``.
     """
+    _ = is_upright_rotated_180  # Kept solely for backward-compatible kwargs callers
     h, w = depth_up_m.shape[:2]
     x_clamped = float(np.clip(x_norm, 1.0, 99.0))
     y_clamped = float(np.clip(y_norm, 1.0, 99.0))
@@ -75,12 +76,9 @@ def unproject_norm_xy_to_world(
     valid = patch[np.isfinite(patch) & (patch > 0.1) & (patch < 5.0)]
     z_m = float(np.median(valid)) if valid.size > 0 else float(depth_up_m[iv, iu])
 
-    # Direct OpenCV pixel convention matching robosuite K & T_w_c on [::-1, :] upright image
-    u_cam = u_up
-    v_cam = v_up
-
-    z_eff = z_m + float(surface_offset_m)
-    ray_c = np.linalg.inv(K) @ np.array([u_cam, v_cam, 1.0], dtype=np.float64) * z_eff
+    # Direct OpenCV pixel convention: (u_up, v_up) on the upright image aligns directly
+    # with K and T_w_c (no 180-degree pixel inversion needed).
+    ray_c = np.linalg.inv(K) @ np.array([u_up, v_up, 1.0], dtype=np.float64) * (z_m + float(surface_offset_m))
     p_w = (T_w_c @ np.array([ray_c[0], ray_c[1], ray_c[2], 1.0], dtype=np.float64))[:3]
 
     # Clamp Z to physically valid tabletop bounds so an outlier pixel never drives into the table

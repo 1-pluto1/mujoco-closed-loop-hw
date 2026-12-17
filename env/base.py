@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -24,6 +24,7 @@ class EnvConfig:
     camera_size: int = 256
     friction_scale: float = 1.0
     mass_scale: float = 1.0
+    shuffle_objects: bool = True
     record_video: bool = False
 
 
@@ -66,7 +67,11 @@ class TabletopEnv(ABC):
 
     @abstractmethod
     def check_stage(self) -> Tuple[bool, bool]:
-        """Private benchmark evaluator: return (any_object_lifted, task_success)."""
+        """Private benchmark evaluator: return (target_lifted, task_success)."""
+
+    def get_private_layout_summary(self) -> Dict[str, Any]:
+        """Private evaluator metadata only (never exposed in Observation)."""
+        return {}
 
     @abstractmethod
     def close(self) -> None:

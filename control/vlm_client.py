@@ -58,14 +58,16 @@ def image_to_data_url(img: Image.Image) -> str:
 
 def _extract_json(text: str) -> Dict[str, Any]:
     text = text.strip()
-    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
     if m:
-        text = m.group(1)
-    else:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            text = text[start : end + 1]
+        try:
+            return json.loads(m.group(1))
+        except json.JSONDecodeError:
+            pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return json.loads(text[start : end + 1])
     return json.loads(text)
 
 

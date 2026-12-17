@@ -2,14 +2,163 @@
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 from .base import EnvConfig, Observation, TabletopEnv
+
+_NON_MOVABLE_BODY_KEYWORDS = ("robot", "gripper", "mount", "table", "floor", "basket")
+_LIFT_THRESHOLD_M = 0.045
+_MJNT_FREE = 0
+_GOAL_PREDICATE_RE = re.compile(r"\(\s*(?:In|On)\s+([^\s()]+)\s+([^\s()]+)\s*\)")
+
+
+def is_movable_object_body(name: Optional[str]) -> bool:
+    """Return True if a MuJoCo body name corresponds to a movable tabletop object."""
+    if not name or not name.endswith("_main"):
+        return False
+    return not any(skip in name for skip in _NON_MOVABLE_BODY_KEYWORDS)
+
+
+def _extract_goal_block(bddl_text: str) -> str:
+    """Extract the balanced `(:goal ...)` S-expression block, or '' if absent."""
+    start = bddl_text.find("(:goal")
+    if start < 0:
+        return ""
+    depth = 0
+    for idx in range(start, len(bddl_text)):
+        ch = bddl_text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return bddl_text[start : idx + 1]
+    return bddl_text[start:]
+
+
+def parse_bddl_target_objects(bddl_source: Union[str, Path]) -> List[str]:
+    """Parse target `<obj>_main` body names from a LIBERO BDDL file path or text.
+
+    Extracts `(In <target> ...)` and `(On <target> ...)` clauses inside `(:goal ...)`.
+    Returns an empty list cleanly if parsing fails or no binary spatial target exists.
+    """
+    text = ""
+    try:
+        if isinstance(bddl_source, Path):
+            if not bddl_source.is_file():
+                return []
+            text = bddl_source.read_text(encoding="utf-8")
+        elif isinstance(bddl_source, str):
+            if "(:goal" in bddl_source or "\n" in bddl_source:
+                text = bddl_source
+            else:
+                p = Path(bddl_source)
+                if not p.is_file():
+                    return []
+                text = p.read_text(encoding="utf-8")
+        else:
+            return []
+    except OSError:
+        return []
+
+    goal_block = _extract_goal_block(text)
+    if not goal_block:
+        return []
+
+    targets: List[str] = []
+    seen = set()
+    for match in _GOAL_PREDICATE_RE.finditer(goal_block):
+        obj_name = match.group(1).strip()
+        if not obj_name:
+            continue
+        body_name = obj_name if obj_name.endswith("_main") else f"{obj_name}_main"
+        if body_name not in seen:
+            seen.add(body_name)
+            targets.append(body_name)
+    return targets
+
+
+def compose_yaw_quat(q_init: Sequence[float], yaw_rad: float) -> np.ndarray:
+    """Compose a world-Z yaw rotation `[cos(yaw/2), 0, 0, sin(yaw/2)]` with `q_init` (w, x, y, z)."""
+    w0, x0, y0, z0 = (float(q_init[0]), float(q_init[1]), float(q_init[2]), float(q_init[3]))
+    half = 0.5 * float(yaw_rad)
+    c = math.cos(half)
+    s = math.sin(half)
+    q = np.array(
+        [
+            c * w0 - s * z0,
+            c * x0 - s * y0,
+            c * y0 + s * x0,
+            c * z0 + s * w0,
+        ],
+        dtype=np.float64,
+    )
+    norm = float(np.linalg.norm(q))
+    if norm < 1e-8:
+        return np.array([c, 0.0, 0.0, s], dtype=np.float64)
+    return q / norm
+
+
+def compute_shuffled_slots(
+    slot_xys: Sequence[Tuple[float, float]],
+    seed: int,
+    basket_xy: Optional[Tuple[float, float]] = None,
+    jitter_m: float = 0.015,
+    min_pair_dist_m: float = 0.095,
+    min_basket_dist_m: float = 0.14,
+    max_jitter_attempts: int = 32,
+) -> Tuple[List[Tuple[float, float]], List[float]]:
+    """Deterministically permute tabletop XY slots with collision-free jitter and yaw angles.
+
+    Uses `np.random.default_rng(seed + 10007)` and validates each jittered slot against
+    already-placed objects, unplaced remaining base slots, and basket clearance so that
+    valid input slot layouts remain guaranteed collision-free.
+    """
+    n = len(slot_xys)
+    if n == 0:
+        return [], []
+
+    rng = np.random.default_rng(int(seed) + 10007)
+    perm = rng.permutation(n)
+    yaws = [float(rng.uniform(-np.pi, np.pi)) for _ in range(n)]
+    placed: List[Tuple[float, float]] = []
+
+    def _is_valid(cx: float, cy: float, idx: int) -> bool:
+        if basket_xy is not None:
+            if math.hypot(cx - basket_xy[0], cy - basket_xy[1]) < min_basket_dist_m:
+                return False
+        for j in range(idx):
+            if math.hypot(cx - placed[j][0], cy - placed[j][1]) < min_pair_dist_m:
+                return False
+        for k in range(idx + 1, n):
+            sx, sy = slot_xys[perm[k]]
+            if math.hypot(cx - sx, cy - sy) < min_pair_dist_m:
+                return False
+        return True
+
+    for i in range(n):
+        bx = float(slot_xys[perm[i]][0])
+        by = float(slot_xys[perm[i]][1])
+        chosen: Optional[Tuple[float, float]] = None
+        for _ in range(max_jitter_attempts):
+            dx = float(rng.uniform(-jitter_m, jitter_m))
+            dy = float(rng.uniform(-jitter_m, jitter_m))
+            cx, cy = bx + dx, by + dy
+            if _is_valid(cx, cy, i):
+                chosen = (cx, cy)
+                break
+        if chosen is None:
+            chosen = (bx, by)
+        placed.append(chosen)
+
+    return placed, yaws
 
 
 def _ensure_libero_on_path() -> Path:
@@ -74,6 +223,9 @@ class LiberoTabletopEnv(TabletopEnv):
             / self.task.problem_folder
             / self.task.bddl_file
         )
+        self._bddl_path = bddl_path
+        self._target_bodies: List[str] = parse_bddl_target_objects(bddl_path)
+
         self._env = OffScreenRenderEnv(
             bddl_file_name=str(bddl_path),
             camera_heights=config.camera_size,
@@ -84,8 +236,11 @@ class LiberoTabletopEnv(TabletopEnv):
         self._last_raw_obs: Optional[dict] = None
         self._done: bool = False
         self._initial_obj_z: Dict[str, float] = {}
+        self._init_layout_summary: Dict[str, Any] = {}
         self._base_friction: Optional[np.ndarray] = None
         self._base_mass: Optional[np.ndarray] = None
+        self._base_inertia: Optional[np.ndarray] = None
+        self._perturbed_model_id: Optional[int] = None
 
     def _private_object_z(self) -> Dict[str, float]:
         """Private evaluator helper only (never exposed to the policy)."""
@@ -93,31 +248,155 @@ class LiberoTabletopEnv(TabletopEnv):
         zmap: Dict[str, float] = {}
         for i in range(sim.model.nbody):
             name = sim.model.body_id2name(i)
-            if not name or not name.endswith("_main"):
-                continue
-            if any(skip in name for skip in ("robot", "gripper", "mount", "table", "floor", "basket")):
+            if not is_movable_object_body(name):
                 continue
             zmap[name] = float(sim.data.body_xpos[i][2])
         return zmap
 
+    def _find_basket_xy(self) -> Optional[Tuple[float, float]]:
+        sim = self._env.env.sim
+        fallback_xy: Optional[Tuple[float, float]] = None
+        for i in range(sim.model.nbody):
+            name = sim.model.body_id2name(i) or ""
+            if "basket" not in name:
+                continue
+            xy = (float(sim.data.body_xpos[i][0]), float(sim.data.body_xpos[i][1]))
+            if name.endswith("_main"):
+                return xy
+            if fallback_xy is None:
+                fallback_xy = xy
+        return fallback_xy
+
+    def _collect_movable_free_joints(self) -> List[Tuple[int, str, int, int]]:
+        """Return `(body_id, body_name, qpos_adr, dof_adr)` for movable tabletop bodies."""
+        sim = self._env.env.sim
+        movable: List[Tuple[int, str, int, int]] = []
+        nq = len(sim.data.qpos)
+        for body_id in range(sim.model.nbody):
+            name = sim.model.body_id2name(body_id)
+            if not is_movable_object_body(name):
+                continue
+            jnt_adr = int(sim.model.body_jntadr[body_id])
+            jnt_num = int(sim.model.body_jntnum[body_id])
+            if jnt_adr < 0 or jnt_num < 1:
+                continue
+            if int(sim.model.jnt_type[jnt_adr]) != _MJNT_FREE:
+                continue
+            qpos_adr = int(sim.model.jnt_qposadr[jnt_adr])
+            if qpos_adr + 7 > nq:
+                continue
+            dof_adr = int(sim.model.jnt_dofadr[jnt_adr])
+            movable.append((body_id, str(name), qpos_adr, dof_adr))
+        return movable
+
+    def _shuffle_tabletop_objects(self, seed: int) -> bool:
+        """Permute movable objects across tabletop slots with safe jitter & Z-yaw."""
+        if not self.config.shuffle_objects:
+            return False
+        sim = self._env.env.sim
+        sim.forward()
+        movable = self._collect_movable_free_joints()
+        if len(movable) < 2:
+            return False
+
+        basket_xy = self._find_basket_xy()
+        slot_xys = [
+            (float(sim.data.qpos[qpos_adr]), float(sim.data.qpos[qpos_adr + 1]))
+            for _, _, qpos_adr, _ in movable
+        ]
+        new_xys, yaws = compute_shuffled_slots(slot_xys, seed=seed, basket_xy=basket_xy)
+
+        nvel = len(sim.data.qvel)
+        for (_, _, qpos_adr, dof_adr), (nx, ny), yaw in zip(movable, new_xys, yaws):
+            # Keep each object's own resting Z so tall/short objects sit cleanly on the table.
+            sim.data.qpos[qpos_adr] = nx
+            sim.data.qpos[qpos_adr + 1] = ny
+            q_init = sim.data.qpos[qpos_adr + 3 : qpos_adr + 7]
+            sim.data.qpos[qpos_adr + 3 : qpos_adr + 7] = compose_yaw_quat(q_init, yaw)
+            if dof_adr >= 0 and dof_adr + 6 <= nvel:
+                sim.data.qvel[dof_adr : dof_adr + 6] = 0.0
+
+        sim.forward()
+        return True
+
+    def _record_private_layout_summary(self, shuffled: bool) -> None:
+        sim = self._env.env.sim
+        movable_names = list(self._initial_obj_z.keys())
+        target_body = self._target_bodies[0] if self._target_bodies else ""
+
+        target_xy: Optional[List[float]] = None
+        if target_body:
+            for i in range(sim.model.nbody):
+                if sim.model.body_id2name(i) == target_body:
+                    target_xy = [
+                        round(float(sim.data.body_xpos[i][0]), 4),
+                        round(float(sim.data.body_xpos[i][1]), 4),
+                    ]
+                    break
+
+        basket_xy_tuple = self._find_basket_xy()
+        basket_xy = (
+            [round(basket_xy_tuple[0], 4), round(basket_xy_tuple[1], 4)]
+            if basket_xy_tuple is not None
+            else None
+        )
+        matched_targets = sum(1 for t in self._target_bodies if t in self._initial_obj_z)
+        self._init_layout_summary = {
+            "target_body": target_body,
+            "num_movable_objects": len(movable_names),
+            "distractor_count": max(0, len(movable_names) - matched_targets),
+            "shuffled": bool(shuffled),
+            "target_init_xy": target_xy,
+            "basket_init_xy": basket_xy,
+        }
+
+    def get_private_layout_summary(self) -> Dict[str, Any]:
+        """Return compact private layout metadata for evaluator logging ONLY."""
+        if not self._init_layout_summary:
+            target_body = self._target_bodies[0] if self._target_bodies else ""
+            return {
+                "target_body": target_body,
+                "num_movable_objects": 0,
+                "distractor_count": 0,
+                "shuffled": False,
+                "target_init_xy": None,
+                "basket_init_xy": None,
+            }
+        return dict(self._init_layout_summary)
+
     def _apply_physics_perturbations(self) -> None:
         sim = self._env.env.sim
-        if self._base_friction is None:
+        model_id = id(sim.model)
+        if (
+            self._perturbed_model_id != model_id
+            or self._base_friction is None
+            or self._base_friction.shape != sim.model.geom_friction.shape
+            or self._base_mass is None
+            or self._base_mass.shape != sim.model.body_mass.shape
+        ):
             self._base_friction = sim.model.geom_friction.copy()
-        if self._base_mass is None:
             self._base_mass = sim.model.body_mass.copy()
+            self._base_inertia = (
+                sim.model.body_inertia.copy() if hasattr(sim.model, "body_inertia") else None
+            )
+            self._perturbed_model_id = model_id
 
         sim.model.geom_friction[:] = self._base_friction
         sim.model.body_mass[:] = self._base_mass
+        if self._base_inertia is not None and hasattr(sim.model, "body_inertia"):
+            sim.model.body_inertia[:] = self._base_inertia
 
         if abs(self.config.friction_scale - 1.0) > 1e-6:
             sim.model.geom_friction[:, 0] *= float(self.config.friction_scale)
 
         if abs(self.config.mass_scale - 1.0) > 1e-6:
+            scale = float(self.config.mass_scale)
             for i in range(sim.model.nbody):
                 name = sim.model.body_id2name(i) or ""
-                if name.endswith("_main") and not any(k in name for k in ("robot", "table", "basket")):
-                    sim.model.body_mass[i] *= float(self.config.mass_scale)
+                if is_movable_object_body(name):
+                    sim.model.body_mass[i] *= scale
+                    if hasattr(sim.model, "body_inertia"):
+                        sim.model.body_inertia[i] *= scale
 
         sim.forward()
 
@@ -155,6 +434,7 @@ class LiberoTabletopEnv(TabletopEnv):
         init_idx = seed % len(self.init_states)
         raw_obs = self._env.set_init_state(self.init_states[init_idx])
         self._apply_physics_perturbations()
+        shuffled = self._shuffle_tabletop_objects(seed)
 
         noop = np.zeros(7, dtype=np.float64)
         noop[-1] = -1.0
@@ -166,6 +446,7 @@ class LiberoTabletopEnv(TabletopEnv):
 
         self._last_raw_obs = raw_obs
         self._initial_obj_z = self._private_object_z()
+        self._record_private_layout_summary(shuffled=shuffled)
         obs = self._wrap_obs(raw_obs)
         if self.config.record_video:
             self.recorded_frames.append((obs.global_rgb.copy(), obs.wrist_rgb.copy(), "reset", self._current_subtitle))
@@ -195,10 +476,12 @@ class LiberoTabletopEnv(TabletopEnv):
         lifted = success
         if not lifted:
             cur_z = self._private_object_z()
-            for name, z0 in self._initial_obj_z.items():
-                if name in cur_z and (cur_z[name] - z0) > 0.045:
-                    lifted = True
-                    break
+            candidates = self._target_bodies if self._target_bodies else list(self._initial_obj_z.keys())
+            for name in candidates:
+                if name in self._initial_obj_z and name in cur_z:
+                    if (cur_z[name] - self._initial_obj_z[name]) > _LIFT_THRESHOLD_M:
+                        lifted = True
+                        break
         return lifted, success
 
     def close(self) -> None:
