@@ -3,12 +3,12 @@
 
 Examples:
   # Single-episode live smoke test with controllable first-grasp offset (triggers missed-grasp recovery!)
-  MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa /home/ubuntu/.local/share/ora/runtime/bin/python \
-    eval/run_15_episodes.py --episodes 1 --first-grasp-offset 0.055 0.0 --record-video
+  MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa python3 eval/run_15_episodes.py \
+    --task-id 5 --episodes 1 --shuffle-objects --first-grasp-offset 0.055 0.0 --record-video --save-keyframes
 
   # Full 15-episode closed-loop evaluation on LIBERO:
-  MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa /home/ubuntu/.local/share/ora/runtime/bin/python \
-    eval/run_15_episodes.py --episodes 15 --mode closed_loop --first-grasp-offset 0.055 0.0
+  MUJOCO_GL=egl python3 eval/run_15_episodes.py \
+    --task-id 5 --episodes 15 --mode closed_loop --shuffle-objects --first-grasp-offset 0.055 0.0
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run 15 randomized episodes with VLM closed-loop control.")
     parser.add_argument("--backend", default="libero", choices=["libero", "robotwin"])
     parser.add_argument("--suite", default="libero_object")
-    parser.add_argument("--task-id", type=int, default=0)
+    parser.add_argument("--task-id", type=int, default=5)
     parser.add_argument("--robotwin-task", default="place_object_basket")
     parser.add_argument("--mode", default="closed_loop", choices=["closed_loop", "open_loop"])
     parser.add_argument("--camera-mode", default="both", choices=["both", "global_only"])

@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run homework ablation experiments.")
     parser.add_argument("--backend", default="libero", choices=["libero", "robotwin"])
     parser.add_argument("--suite", default="libero_object")
-    parser.add_argument("--task-id", type=int, default=0)
+    parser.add_argument("--task-id", type=int, default=5)
     parser.add_argument("--robotwin-task", default="place_object_basket")
     parser.add_argument("--episodes", type=int, default=15)
     parser.add_argument("--offset-x", type=float, default=0.055, help="First-grasp XY offset to trigger missed grasp")

@@ -21,6 +21,7 @@ from eval import build_demo_video, extract_failure_cases, run_15_episodes, run_a
 def test_run_15_episodes_cli_and_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     parser = run_15_episodes.build_parser()
     defaults = parser.parse_args([])
+    assert defaults.task_id == 5
     assert defaults.shuffle_objects is True
     assert defaults.grasp_noise_std == 0.0
     assert defaults.mass_scale == 1.0
@@ -207,7 +208,7 @@ def test_run_ablation_groups_filtering_and_table(tmp_path: Path, monkeypatch: py
     assert any("run_15_episodes.py" in c[1] for c in calls)
     assert sum(1 for c in calls if "extract_failure_cases.py" in c[1]) == 2
 
-    comp_md = (tmp_path / "logs" / "ablation_libero_libero_object_t0_comparison.md").read_text(encoding="utf-8")
+    comp_md = (tmp_path / "logs" / "ablation_libero_libero_object_t5_comparison.md").read_text(encoding="utf-8")
     for col in ("Mode", "Camera", "Friction", "Mass", "Shuffle", "Success Rate", "Avg Stage Score", "Avg Steps", "Recovery Rate", "Avg Time", "Avg Tokens"):
         assert col in comp_md
     assert "G1_closed_loop_dual_cam" in comp_md

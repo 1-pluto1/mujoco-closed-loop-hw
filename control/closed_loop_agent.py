@@ -6,7 +6,10 @@ import json
 import math
 import os
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Non-Unix platforms (e.g. Windows)
+    resource = None  # type: ignore[assignment]
 import socket
 import time
 from dataclasses import asdict, dataclass, field
@@ -782,7 +785,11 @@ class ClosedLoopAgent:
         total_dur = round(time.time() - t0, 3)
         vstats = self.vlm.get_stats_summary()
         sim_dur = round(max(0.0, total_dur - vstats["vlm_time_sec"]), 3)
-        peak_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+        peak_rss_mb = (
+            round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+            if resource is not None
+            else 0.0
+        )
 
         return EpisodeResult(
             episode_idx=episode_idx,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
 import re
@@ -162,22 +163,40 @@ def compute_shuffled_slots(
 
 
 def _ensure_libero_on_path() -> Path:
+    """Locate LIBERO package root (supports pip-installed LIBERO or LIBERO_ROOT)."""
+    # 1. Explicit LIBERO_ROOT takes priority when set
     candidates: List[Path] = []
     if os.environ.get("LIBERO_ROOT"):
-        candidates.append(Path(os.environ["LIBERO_ROOT"]))
+        candidates.append(Path(os.environ["LIBERO_ROOT"]).expanduser())
+
+    # 2. Already installed in the active Python environment (e.g. `pip install -e ./LIBERO`)
+    spec = importlib.util.find_spec("libero")
+    if spec is not None and spec.submodule_search_locations:
+        pkg_dir = Path(next(iter(spec.submodule_search_locations))).resolve()
+        for cand in (pkg_dir.parent, pkg_dir):
+            if (cand / "libero" / "libero").is_dir() or (cand / "libero" / "bddl_files").is_dir():
+                return cand
+
+    # 3. Common local checkout locations
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates.extend([
+        repo_root / "third_party" / "LIBERO",
+        Path.home() / "LIBERO",
+    ])
     ora_sources = Path.home() / ".local" / "share" / "ora" / "sources"
     if ora_sources.exists():
         for p in sorted(ora_sources.glob("LIBERO-PRO-*")):
             if p.is_dir():
                 candidates.append(p)
+
     for c in candidates:
         if (c / "libero" / "libero").is_dir():
             if str(c) not in sys.path:
                 sys.path.insert(0, str(c))
             return c
     raise RuntimeError(
-        "Could not locate LIBERO source root. Set LIBERO_ROOT=/path/to/LIBERO "
-        "or install LIBERO into ~/.local/share/ora/sources/LIBERO-PRO-*."
+        "Could not locate LIBERO. Install LIBERO (`pip install -e /path/to/LIBERO --no-deps`) "
+        "or export LIBERO_ROOT=/path/to/LIBERO."
     )
 
 
@@ -215,14 +234,15 @@ class LiberoTabletopEnv(TabletopEnv):
             torch.load = _orig_torch_load
 
         self.instruction = str(self.task.language)
-        bddl_path = (
-            self.libero_root
-            / "libero"
-            / "libero"
-            / "bddl_files"
-            / self.task.problem_folder
-            / self.task.bddl_file
-        )
+        bddl_root = self.libero_root / "libero" / "libero" / "bddl_files"
+        if not bddl_root.is_dir():
+            try:
+                from libero.libero import get_libero_path
+
+                bddl_root = Path(get_libero_path("bddl_files"))
+            except Exception:
+                pass
+        bddl_path = bddl_root / self.task.problem_folder / self.task.bddl_file
         self._bddl_path = bddl_path
         self._target_bodies: List[str] = parse_bddl_target_objects(bddl_path)
 
