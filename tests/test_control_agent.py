@@ -962,3 +962,114 @@ def test_stale_slip_flag_does_not_skip_subsequent_hover_and_z_clamp(tmp_path: Pa
     assert all(z >= 0.015 - 1e-9 for z in recorded_z)
     ground_calls = [payload for name, payload in vlm.calls if name == "ground_scene"]
     assert "intentional XY perturbation" in ground_calls[1]["feedback"]
+
+
+def test_vlm_config_provider_endpoint_binding_and_placeholder_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from control.vlm_client import VLMClient, is_placeholder_api_key
+
+    env_keys = (
+        "VLM_API_KEY",
+        "VLM_BASE_URL",
+        "VLM_MODEL",
+        "DEEPSEEK_LOW_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+    )
+    for k in env_keys:
+        monkeypatch.delenv(k, raising=False)
+
+    # 1. OPENAI_API_KEY alone MUST route to OpenAI, NEVER api.deepseek.com!
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-synthetic-123")
+    cfg_oa = VLMConfig.from_env()
+    assert cfg_oa.api_key == "sk-openai-synthetic-123"
+    assert cfg_oa.base_url == "https://api.openai.com/v1"
+    assert cfg_oa.model == "gpt-4o-mini"
+    client_oa = VLMClient(cfg_oa)
+    assert client_oa._host == "api.openai.com"
+    assert client_oa._path == "/v1/chat/completions"
+
+    # 2. Custom VLM_BASE_URL must NEVER forward OPENAI_API_KEY or DEEPSEEK_LOW_API_KEY silently
+    monkeypatch.setenv("VLM_BASE_URL", "https://custom-gateway.example.org/v1")
+    cfg_custom_no_key = VLMConfig.from_env()
+    assert cfg_custom_no_key.api_key == ""
+    assert cfg_custom_no_key.base_url == "https://custom-gateway.example.org/v1"
+    with pytest.raises(RuntimeError, match="Missing VLM API key"):
+        VLMClient(cfg_custom_no_key)
+
+    # 2b. Alternate subdomains, non-HTTPS schemes, nonstandard ports, empty userinfo, extra slashes, or custom paths MUST NOT inherit provider keys
+    monkeypatch.setenv("DEEPSEEK_LOW_API_KEY", "sk-deepseek-synthetic-456")
+    for non_canonical in (
+        "https://gateway.openai.com/v2",
+        "http://api.openai.com:8080/custom",
+        "http://api.openai.com/v1",
+        "https://api.openai.com:8443/v1",
+        "https://api.openai.com/v2",
+        "https://@api.openai.com",
+        "https://api.openai.com/v1//",
+        "https://gateway.deepseek.com/v2",
+        "http://api.deepseek.com:8080/custom",
+        "http://api.deepseek.com",
+        "https://api.deepseek.com:8443",
+        "https://api.deepseek.com/custom",
+        "https://@api.deepseek.com",
+        "https://api.deepseek.com/v1//",
+    ):
+        monkeypatch.setenv("VLM_BASE_URL", non_canonical)
+        cfg_bad = VLMConfig.from_env()
+        assert cfg_bad.api_key == "", f"Leaked provider key to non-canonical VLM_BASE_URL={non_canonical}"
+        with pytest.raises(RuntimeError, match="Missing VLM API key"):
+            VLMClient(cfg_bad)
+
+    # Canonical HTTPS default-port origins still inherit their own provider key
+    monkeypatch.setenv("VLM_BASE_URL", "https://api.openai.com/v1")
+    assert VLMConfig.from_env().api_key == "sk-openai-synthetic-123"
+    monkeypatch.setenv("VLM_BASE_URL", "https://api.deepseek.com")
+    assert VLMConfig.from_env().api_key == "sk-deepseek-synthetic-456"
+
+    # Non-canonical DEEPSEEK_BASE_URL / OPENAI_BASE_URL also MUST NOT forward provider keys
+    monkeypatch.delenv("VLM_BASE_URL")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "http://api.deepseek.com:8080/custom")
+    assert VLMConfig.from_env().api_key == ""
+    monkeypatch.delenv("DEEPSEEK_BASE_URL")
+    monkeypatch.delenv("DEEPSEEK_LOW_API_KEY")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://api.openai.com:8080/custom")
+    assert VLMConfig.from_env().api_key == ""
+    monkeypatch.delenv("OPENAI_BASE_URL")
+
+    # Explicit VLM_API_KEY unlocks custom VLM_BASE_URL
+    monkeypatch.setenv("VLM_BASE_URL", "https://custom-gateway.example.org/v1")
+    monkeypatch.setenv("VLM_API_KEY", "sk-custom-789")
+    cfg_custom_ok = VLMConfig.from_env()
+    assert cfg_custom_ok.api_key == "sk-custom-789"
+    assert VLMClient(cfg_custom_ok)._full_url == "https://custom-gateway.example.org/v1/chat/completions"
+
+    # 3. DEEPSEEK_BASE_URL without a DeepSeek/VLM key must NOT borrow OPENAI_API_KEY
+    monkeypatch.delenv("VLM_BASE_URL")
+    monkeypatch.delenv("VLM_API_KEY")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    assert VLMConfig.from_env().api_key == ""
+
+    # 4. Placeholder DeepSeek keys (including sk-placeholder) must NOT shadow a real OPENAI_API_KEY
+    monkeypatch.delenv("DEEPSEEK_BASE_URL")
+    for placeholder_val in ("sk-your-api-key-here", "sk-placeholder"):
+        monkeypatch.setenv("DEEPSEEK_LOW_API_KEY", placeholder_val)
+        cfg_oa_over_placeholder = VLMConfig.from_env()
+        assert cfg_oa_over_placeholder.api_key == "sk-openai-synthetic-123"
+        assert cfg_oa_over_placeholder.base_url == "https://api.openai.com/v1"
+
+    # 5. Real DeepSeek key takes priority over OPENAI_API_KEY and binds to DeepSeek endpoint
+    monkeypatch.setenv("DEEPSEEK_LOW_API_KEY", "sk-deepseek-synthetic-456")
+    cfg_ds = VLMConfig.from_env()
+    assert cfg_ds.api_key == "sk-deepseek-synthetic-456"
+    assert cfg_ds.base_url == "https://api.deepseek.com"
+    assert cfg_ds.model == "deepseek-flash"
+
+    # 6. Placeholder keys are rejected before any HTTP call
+    assert is_placeholder_api_key("sk-your-api-key-here") is True
+    assert is_placeholder_api_key("sk-placeholder") is True
+    assert is_placeholder_api_key("sk-real-key-987654") is False
+    with pytest.raises(RuntimeError, match="Placeholder VLM API key"):
+        VLMClient(VLMConfig(api_key="sk-placeholder", base_url="https://api.deepseek.com"))

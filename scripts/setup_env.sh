@@ -85,28 +85,72 @@ if [[ -f "$REPO_ROOT/.env" ]]; then
 fi
 
 echo "=== Environment Self-Check ($PY) ==="
-"$PY" - <<'PYEOF'
-import importlib.util
+CHECK_ONLY="$CHECK_ONLY" WITH_LIBERO="$WITH_LIBERO" "$PY" - <<'PYEOF'
+import importlib
 import os
+import subprocess
 import sys
+from pathlib import Path
+
+repo_root = Path.cwd()
+if str(repo_root) not in sys.path:
+    sys.path.insert(0, str(repo_root))
+
+check_only = os.environ.get("CHECK_ONLY") == "1"
+with_libero = os.environ.get("WITH_LIBERO") == "1"
 
 print(f"Python       : {sys.version.split()[0]} ({sys.executable})")
-for pkg in ("numpy", "PIL", "imageio", "imageio_ffmpeg", "mujoco", "robosuite", "torch", "bddl", "libero", "pytest"):
-    ok = importlib.util.find_spec(pkg) is not None
-    print(f"  {pkg:<15}: {'OK' if ok else 'MISSING'}")
+required_pkgs = ("numpy", "PIL", "imageio", "imageio_ffmpeg", "mujoco", "robosuite", "torch", "bddl", "pytest")
+missing_required = []
+for pkg in required_pkgs:
+    try:
+        importlib.import_module(pkg)
+        print(f"  {pkg:<15}: OK")
+    except Exception as exc:
+        missing_required.append(pkg)
+        print(f"  {pkg:<15}: MISSING/ERROR ({type(exc).__name__}: {exc})")
 
-has_key = any(os.environ.get(k) for k in ("VLM_API_KEY", "DEEPSEEK_LOW_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"))
-print(f"VLM API Key  : {'SET' if has_key else 'NOT SET (copy .env.example -> .env)'}")
+libero_ok = False
+try:
+    importlib.import_module("libero")
+    libero_ok = True
+    print(f"  {'libero':<15}: OK")
+except Exception as exc:
+    hint = "run with --with-libero or set LIBERO_ROOT"
+    print(f"  {'libero':<15}: MISSING ({hint}; {type(exc).__name__})")
+
+from control.vlm_client import VLMConfig, is_placeholder_api_key
+
+cfg = VLMConfig.from_env()
+if not cfg.api_key:
+    if os.environ.get("VLM_BASE_URL"):
+        key_status = f"NOT SET (custom VLM_BASE_URL={cfg.base_url} requires explicit VLM_API_KEY)"
+    elif os.environ.get("DEEPSEEK_BASE_URL"):
+        key_status = f"NOT SET (DEEPSEEK_BASE_URL={cfg.base_url} requires DEEPSEEK_LOW_API_KEY / DEEPSEEK_API_KEY / VLM_API_KEY)"
+    else:
+        key_status = "NOT SET (copy .env.example -> .env)"
+elif is_placeholder_api_key(cfg.api_key):
+    key_status = "PLACEHOLDER (edit .env and replace example key before running)"
+else:
+    key_status = f"SET (endpoint={cfg.base_url}, model={cfg.model})"
+
+print(f"VLM API Key  : {key_status}")
 print(f"LIBERO_ROOT  : {os.environ.get('LIBERO_ROOT', '(auto-detect)')}")
 print(f"MUJOCO_GL    : {os.environ.get('MUJOCO_GL', '(auto-detect)')}")
 try:
-    import subprocess
     rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
     print(f"Repo Git Rev : {rev}")
 except Exception:
     pass
+
+if missing_required:
+    print(f"[setup] ERROR: Missing/broken required packages: {', '.join(missing_required)}", file=sys.stderr)
+    sys.exit(1)
+if (with_libero or check_only) and not libero_ok:
+    print("[setup] ERROR: LIBERO is not importable. Run `bash scripts/setup_env.sh --with-libero` or set LIBERO_ROOT.", file=sys.stderr)
+    sys.exit(1)
 PYEOF
 
 if [[ ! -f "$REPO_ROOT/.env" ]]; then
-  echo "[setup] Tip: copy .env.example to .env and fill in DEEPSEEK_LOW_API_KEY (or VLM_API_KEY)."
+  echo "[setup] Tip: copy .env.example to .env and fill in DEEPSEEK_LOW_API_KEY (or VLM_API_KEY / OPENAI_API_KEY)."
 fi

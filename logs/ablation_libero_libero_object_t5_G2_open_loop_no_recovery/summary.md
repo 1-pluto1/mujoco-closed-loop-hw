@@ -9,7 +9,7 @@
 
 | Episodes (Valid/Total) | Success Rate | Avg Score | Avg Steps (HL / Sim) | Avg VLM Calls | Avg Time (VLM / Sim) | Avg Tokens/Ep | Total Tokens (Cached) | Recovery Rate |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 15/15 | 0.0% | 3.33 | 2.00 / 353 | 1.00 | 19.5s (4.2s / 15.3s) | 1378 | 20675 (3840) | 0.0% |
+| 15/15 | 0.0% | 3.33 | 2.00 / 353 | 1.00 | 19.5s (4.2s / 15.3s) | 1378 | 20675 (3840) | N/A |
 
 ## Per-Episode Results
 

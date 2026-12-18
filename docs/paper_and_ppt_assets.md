@@ -18,21 +18,25 @@
 | `G4_closed_loop_physics_stress` | `closed_loop` | `both` | `0.35 / 2.00` | **93.3%** (14/15) | **93.33** | `4.47 / 482` | `68.4%` (`13/19`) | `5.47` | `50.2` | `6459` |
 | `G5_closed_loop_wrist_servo` | `closed_loop+servo` | `both` | `1.00 / 1.00` | **93.3%** (14/15) | **93.33** | `4.33 / 487` | `72.2%` (`13/18`) | `6.53` | `47.9` | `7875` |
 
+> **历史基准统计注记（`G1` 恢复率）**：表 1 严格保留 `bd42397` 原始日志汇总 `15/18 (83.3%)`；其中包含 `G1` Ep 01 在 LIBERO 已置位 `_done=True` 后的一次 `STILL_HOLDING` 空操作重试。若扣除该非物理空操作，真实物理恢复率为 **`14/17 = 82.4%`**（11 局 1 次物理救回 + 3 局 2 次物理救回 + Ep 01 首放即成功）；当前 `HEAD` 已通过 `retry_noop_env_done` 在源头排除此类空操作计入。
+
 ### 表 2：耗时拆解、图像上传量与 Token / 缓存统计表
 
-| 实验组 | 单局总耗时 | VLM 耗时 (占比) | 仿真+录屏耗时 | 单次 VLM 均延迟 | Prompt Tokens | Completion Tokens | Cached Tokens (命中率) | 总 Tokens | 图像上传 (KB/局) |
+| 实验组 | 单局总耗时 | VLM 耗时 (占比) | 仿真+录屏耗时 | 单次 VLM 均延迟 (调用加权) | Prompt Tokens | Completion Tokens | Cached Tokens (命中率) | 总 Tokens | 图像上传 (KB/局) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `G1` (Dual-Cam) | `53.1s` | `26.4s` (`49.7%`) | `26.7s` | `4.89s` | `39,646` | `80,141` | `9,084` (`22.9%`) | `119,787` | `409.8` |
 | `G2` (Open-Loop) | `19.5s` | `4.2s` (`21.4%`) | `15.3s` | `4.17s` | `7,350` | `13,325` | `3,840` (`52.2%`) | `20,675` | `71.2` |
-| `G3` (Global-Only) | `44.5s` | `18.6s` (`41.7%`) | `26.0s` | `2.76s` | `45,213` | `59,540` | `7,936` (`17.6%`) | `104,753` | `339.1` |
-| `G4` (0.35x / 2.0x) | `50.2s` | `22.6s` (`45.1%`) | `27.6s` | `4.02s` | `40,302` | `56,580` | `6,656` (`16.5%`) | `96,882` | `415.0` |
-| `G5` (Wrist Servo) | `47.9s` | `22.6s` (`47.3%`) | `25.2s` | `3.42s` | `46,403` | `71,728` | `9,984` (`21.5%`) | `118,131` | `482.5` |
+| `G3` (Global-Only) | `44.5s` | `18.6s` (`41.7%`) | `26.0s` | `3.03s` | `45,213` | `59,540` | `7,936` (`17.6%`) | `104,753` | `339.1` |
+| `G4` (0.35x / 2.0x) | `50.2s` | `22.6s` (`45.1%`) | `27.6s` | `4.14s` | `40,302` | `56,580` | `6,656` (`16.5%`) | `96,882` | `415.0` |
+| `G5` (Wrist Servo) | `47.9s` | `22.6s` (`47.3%`) | `25.2s` | `3.47s` | `46,403` | `71,728` | `9,984` (`21.5%`) | `118,131` | `482.5` |
+
+> *注：表 2 “单次 VLM 均延迟”按总调用次数加权计算（`总 VLM 耗时 / 总调用次数`，5 组调用数分别为 `81 / 15 / 92 / 82 / 98`）。*
 
 ### 表 3：各组 VLM 验收状态分布与特殊事件统计
 
 | 实验组 | `GRASPED` | `PLACED_SUCCESS` | `MISSED_GRASP` | `WRONG_OBJECT` | `STILL_HOLDING` | `DROPPED_OUTSIDE` | `slipped_during_carry` | 防原地打转触发局数 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `G1` (Dual-Cam) | `15` | `15` | `16` | `1` (Ep 08) | `1` *(Ep 01 注记)* | `0` | `0` | `1` (Ep 12) |
+| `G1` (Dual-Cam) | `15` | `15` | `16` | `1` (Ep 08) | `1` *(Ep 01 终态空重试)* | `0` | `0` | `1` (Ep 12) |
 | `G2` (Open-Loop) | — | — | — | — | — | — | `0` | `0` |
 | `G3` (Global-Only) | `14` | `13` | `21` | `4` | `0` | `1` (Ep 01) | `1` (Ep 01) | `3` (Ep 01/05/13) |
 | `G4` (0.35x / 2.0x) | `14` | `14` | `18` | `2` (Ep 03/10) | `0` | `0` | `0` | `1` (Ep 03) |
@@ -60,9 +64,11 @@
 
 ---
 
-## 2. 论文 / PPT 精选双视角关键帧图库（附建议中英文图注）
+## 2. 论文 / PPT 精选关键帧图库（附建议中英文图注）
 
-所有截图均已随仓库上传至 `logs/*/keyframes/`，均为无遮挡双视角（左：Global RGB，右：Wrist RGB）高清 PNG，可直接插图。
+所有 **225 张**验证关键帧均已随仓库上传至 `logs/*/keyframes/`，按各实验组配置的相机模式无遮挡保存，可直接插图：
+- **`G1 / G2 / G4 / G5`（共 172 张，`1024×540`）**：双视角拼接 PNG（左：Global RGB，右：Wrist RGB，分别为 `47 / 30 / 48 / 47` 张）；
+- **`G3`（共 53 张，`512×540`）**：单全局视角 PNG（Global RGB only，与 `camera_mode="global_only"` 严格一致，作图配注时请勿误标为双视角）。
 
 ### 组图 A：同种子开环失败 vs. 闭环抓空自主恢复（`seed=1`，CH 01 vs CH 02）
 - 开环首抓抓空：[`G2/ep02_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G2_open_loop_no_recovery/keyframes/ep02_c1_grasp_a1.png) → 开环盲放空气失败（0 分）：[`G2/ep02_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G2_open_loop_no_recovery/keyframes/ep02_c1_after_place.png)
@@ -78,14 +84,14 @@
 - **中文图注**：*图 Y：无偏移误抓干扰物的自主语义恢复过程（`G1` Ep 08）。第 2 次重抓误夹起旁边的红白牛奶盒（夹爪宽 `0.0648 m`）；双视角 VLM 精准判定 `WRONG_OBJECT`，触发安全放回与失败记忆重定位，第 3 抓成功夹起目标番茄酱罐并放入篮筐。*
 
 ### 组图 C：`0.35x` 低摩擦 + `2.0x` 双倍质量物理压力滑脱恢复（`G4` Ep 09，`seed=8`，CH 05）
-- Attempt 2 光滑重物边缘夹持滑脱（`MISSED_GRASP`）：[`ep09_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a2.png)
-- Attempt 3 微调对中 `2.3 cm` 后稳固抬升（`GRASPED`，`0.0509 m`）：[`ep09_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a3.png)
+- Attempt 2 抓取失败（日志 `MISSED_GRASP` / `0.001 m`，视频与关键帧中可见边缘夹持滑脱）：[`ep09_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a2.png)
+- Attempt 3 重定位修正平面位移 `2.46 cm`（`ΔX = -2.28 cm, ΔY = -0.92 cm`）后稳固抬升（`GRASPED`，`0.0509 m`）：[`ep09_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a3.png)
 - 成功入篮（`PLACED_SUCCESS`）：[`ep09_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_after_place.png)
 
 ### 组图 D：典型失败案例配图（论文第 5 节 & PPT 局限页）
-- 单全局视角假阴性（已抬起却误判 `MISSED_GRASP`）→ 搬运途中真实滑脱 `DROPPED_OUTSIDE`（`G3` Ep 01）：[`ep01_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a1.png)、[`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_after_place.png)
+- 单全局视角假阴性（`512×540` 单视角：已抬起却误判 `MISSED_GRASP`）→ 搬运途中真实滑脱 `DROPPED_OUTSIDE`（`G3` Ep 01）：[`ep01_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a1.png)、[`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_after_place.png)
 - 低摩擦高负载叠加邻近棕色瓶误抓（`G4` Ep 03）：[`ep03_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a3.png)、[`ep03_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a4.png)
-- 腕部视觉伺服悬停视差连续 `-X` 过调（`G5` Ep 13）：[`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a2.png)、[`ep13_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a4.png)
+- 腕部视觉伺服连续 `-X` 过调（推测源于高空悬停视差，`G5` Ep 13）：[`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a2.png)、[`ep13_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a4.png)
 
 ---
 

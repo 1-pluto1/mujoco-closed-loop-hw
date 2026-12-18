@@ -208,12 +208,14 @@ def format_comparison_markdown(
         n_valid = s.get("num_valid_episodes", s["num_episodes"])
         n_err = s.get("num_error_episodes", 0)
         ep_disp = f"{n_valid}/{s['num_episodes']} ({n_err} err)" if n_err > 0 else f"{s['num_episodes']}"
+        rec_trig = s.get("recovery_triggers")
+        rec_disp = "N/A" if (rec_trig is not None and int(rec_trig) == 0) else f"{s['recovery_success_rate']*100:.1f}%"
         lines.append(
             f"| {group.label} | `{mode_disp}` | `{group.camera_mode}` | {group.friction_scale:.2f} | "
             f"{group.mass_scale:.2f} | {'Y' if args.shuffle_objects else 'N'} | {ep_disp} | "
             f"{s['success_rate']*100:.1f}% | {s['avg_stage_score']:.2f} | "
             f"{s['avg_steps']:.2f} / {s.get('avg_sim_steps', 0.0):.0f} | "
-            f"{s['recovery_success_rate']*100:.1f}% | {s.get('avg_duration_sec', 0.0):.1f}s | "
+            f"{rec_disp} | {s.get('avg_duration_sec', 0.0):.1f}s | "
             f"{s.get('avg_tokens_per_episode', 0.0):.0f} |"
         )
     return "\n".join(lines) + "\n"

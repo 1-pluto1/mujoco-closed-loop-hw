@@ -581,11 +581,17 @@ def match_video_to_logs(video_path: Path, logs_root: Path) -> Tuple[Optional[Pat
     return log_path, summary_path, ep_meta
 
 
-def auto_discover_clips(videos_dir: Path, logs_root: Path) -> List[ClipEntry]:
+def auto_discover_clips(
+    videos_dir: Path,
+    logs_root: Path,
+    video_prefix: str = "",
+) -> List[ClipEntry]:
     """Select diverse, recovery-rich clips from videos/ and pair them with logs/."""
     candidates: List[ClipEntry] = []
     for mp4 in sorted(videos_dir.glob("*.mp4")):
-        if mp4.name in ("demo.mp4",) or mp4.name.startswith("demo_compiled"):
+        if mp4.name == "demo.mp4" or mp4.name.startswith("demo_"):
+            continue
+        if video_prefix and not mp4.name.startswith(video_prefix):
             continue
         log_p, sum_p, meta = match_video_to_logs(mp4, logs_root)
         events = parse_episode_events(log_p)
@@ -1575,6 +1581,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--manifest", type=Path, help="Path to custom JSON storyboard manifest")
     parser.add_argument("--output", type=Path, default=REPO_ROOT / "videos" / "demo_compiled.mp4")
     parser.add_argument("--videos-dir", type=Path, default=REPO_ROOT / "videos")
+    parser.add_argument("--video-prefix", default="", help="Optional filename prefix filter in --auto mode")
     parser.add_argument("--logs-dir", type=Path, default=REPO_ROOT / "logs")
     parser.add_argument("--results-dirs", nargs="*", default=None, help="Specific logs/<exp_id> dirs for closing table")
     parser.add_argument("--target-duration", type=float, default=150.0, help="Target duration in seconds (default: 150s)")
@@ -1606,7 +1613,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mpath = args.manifest if args.manifest.is_absolute() else REPO_ROOT / args.manifest
         title, subtitle, clips, results = load_manifest(mpath, logs_dir)
     else:
-        clips = auto_discover_clips(videos_dir, logs_dir)
+        clips = auto_discover_clips(videos_dir, logs_dir, video_prefix=args.video_prefix)
         if args.results_dirs:
             results = []
             for rd in args.results_dirs:

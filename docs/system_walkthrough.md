@@ -37,7 +37,7 @@ sequenceDiagram
     Note over Agent,MP: 阶段 2：抓取执行 + 抓后双视角验收循环（最多 1+3 次）
     loop Grasp Attempt 1..4
         opt 可选腕部伺服 (G5)
-            Agent->>MP: 悬停 z=0.24m 拍摄十字准星腕部图
+            Agent->>MP: 高空悬停 (clearance_z≥0.24m) 拍摄十字准星腕部图
             Agent->>VLM: wrist_align(wrist_crosshair_rgb)
             VLM-->>Agent: 微调偏移 delta_world_xy
         end
@@ -77,7 +77,7 @@ sequenceDiagram
 | 文件路径 | 核心职责 | 关键函数 / 类 | 关键默认参数与说明 |
 |---|---|---|---|
 | [`env/base.py`](../env/base.py) | 抽象环境基类与观测结构定义 | `Observation`、`TabletopEnv`、`EnvConfig` | 严格隔离公开观测与仿真隐私真值；`Observation` 不含任何物体真值坐标或掩码 |
-| [`env/libero_env.py`](../env/libero_env.py) | LIBERO (MuJoCo) 仿真适配器 | `LiberoTabletopEnv`、`_shuffle_tabletop_objects()`、`_apply_physics_perturbations()`、`check_stage()`、`step_osc()` | 1. 懒加载 RGB-D 与缓存 $K, T_{w,c}$ 提速；<br/>2. 碰撞安全洗牌（`seed+10007`，物体间距 `≥9.5 cm`，距篮筐 `≥14 cm`）；<br/>3. 仅解析 BDDL 目标计 `50` 分（抬升 `>4.5 cm`），抓干扰物严格计 `0` 分 |
+| [`env/libero_env.py`](../env/libero_env.py) | LIBERO (MuJoCo) 仿真适配器 | `LiberoTabletopEnv`、`_shuffle_tabletop_objects()`、`_apply_physics_perturbations()`、`check_stage()`、`step_osc()` | 1. 懒加载 RGB-D 与缓存 $K, T_{w,c}$ 提速；<br/>2. 对合法输入槽位执行碰撞安全洗牌（`seed+10007`，物体间距 `≥9.5 cm`，距篮筐 `≥14 cm`；若抖动重试耗尽则退回合法基准槽位）；<br/>3. 仅解析 BDDL 目标计 `50` 分（抬升 `>4.5 cm`），抓干扰物严格计 `0` 分 |
 | [`control/vision_estimator.py`](../control/vision_estimator.py) | 纯 RGB-D 2D→3D 定位模块 | `draw_coordinate_grid()`、`unproject_norm_xy_to_world()` | 网格图封顶 `512px` 省视觉 Token；`5×5` 邻域有效深度中值（`0.1m < d < 5.0m`）；目标表面内偏置 `+0.025 m`（篮筐 `+0.040 m`）；$Z$ 限幅 `[0.015, 0.25] m` |
 | [`control/vlm_client.py`](../control/vlm_client.py) | 零依赖 OpenAI 兼容多模态 HTTP 客户端 | `VLMClient`、`ground_scene()`、`verify_state()`、`wrist_align()` | 持久 HTTP Keep-Alive 连接池；支持代理与自动重试；`verify_state()` 发送无多余网格遮挡的双视角干净图 + `gripper_width` 线索；记录延迟与 Token / 缓存命中统计 |
 | [`control/motion_primitives.py`](../control/motion_primitives.py) | 基于 `step_osc` 封装的高层动作原语 | `MotionPrimitives`、`move_to()`、`move_above_avoiding_obstacles()`、`approach_grasp_and_lift()`、`transport_and_place()`、`release_and_reset_pose()` | 比例增益 `kp = 6.0`；安全净空高度 `z_clear ≥ 0.30 m`；停滞早停（连续 10 步位移 `<2 mm`）；搬运途中实时监测 `gripper_width < 0.006 m` 触发滑脱快检 |
@@ -123,7 +123,7 @@ sequenceDiagram
 - **不是流式收图！** 每帧调 VLM 既慢（4–5 秒/次）又极其耗费 Token。
 - 本系统采用 **“事件驱动的关键节点静态快照验收”**：
   - 动作执行期间（每轮约 100–160 步仿真）纯本地高频运行，**0 次 VLM 调用**；
-  - 仅在 **抓完抬起（`after_grasp`）** 和 **放完撤回（`after_place`）** 两个节点拍 1 张静态双视角图 + 当前 `gripper_width` 调 1 次 VLM（每局平均仅调用 **5–6 次**）；
+  - 仅在 **抓完抬起（`after_grasp`，附带合法 `gripper_width` 线索）** 和 **放完撤回（`after_place`，纯视觉验收）** 两个离散节点拍 1 张静态图调 1 次 VLM（加上初始/重定位及可选腕部伺服，闭环单局总调用次数范围 `3–13` 次、各组均值 `5.40–6.53` 次）；
   - 唯一“实时高频监测”的是搬运原语中纯本地毫秒级读取 `gripper_width`，一旦物体半路滑脱立刻中止搬运交回 VLM 重抓。
 
 ### 4.6 显式恢复状态机的 5 个核心护栏是什么？
@@ -149,8 +149,8 @@ sequenceDiagram
 
 ### 5.1 为什么 `G1` 任务成功率 `100.0%`，而恢复成功率是 `83.3%`？
 - **任务成功率（`success_rate`）** = `成功完成的局数 / 有效总局数`。`G1` 15 局全部放进篮筐，所以是 `15 / 15 = 100.0%`。
-- **恢复成功率（`recovery_success_rate`）** = `单次恢复后直接转为成功的次数 / 触发恢复的总次数`。`G1` 15 局一共触发了 **18 次**恢复（其中 12 局 1 次就救回，Ep 03 / Ep 08 / Ep 12 三局第 1 次恢复未成、触发了第 2 次恢复才救回），因此单次恢复直接救回率为 `15 / 18 = 83.3%`。
-- **`G2` 恢复率为何记为 `N/A (0/0)`**：开环组从不触发恢复（`recovery_triggers = 0`），分母为 0，在报告与视频片尾卡中规范记为 `N/A`。
+- **恢复成功率（`recovery_success_rate`）** = `单次恢复后直接转为成功的次数 / 触发恢复的总次数`。历史基准（`bd42397`）在 `G1` 15 局原始日志中记录了 **18 次**触发与 **15 次**成功（`15 / 18 = 83.3%`）。需要特别说明的是：该原始计数包含 `G1` Ep 01 在首次释放已使 LIBERO 置位 `_done=True` 后的一次 `STILL_HOLDING` 仿真空操作重试；若扣除该空操作，真实物理恢复统计为 **`14 / 17 = 82.4%`**（其中 **11 局**经 1 次物理恢复救回，Ep 03 / Ep 08 / Ep 12 **3 局**经第 2 次物理恢复救回，另有 Ep 01 首放即成功无需物理恢复）。当前 `HEAD` 代码已加入 `retry_noop_env_done` 防护，后续新跑实验不会再将环境终止后的空重试计入恢复率。
+- **`G2` 恢复率为何记为 `N/A (0/0)`**：开环组从不触发恢复（`recovery_triggers = 0`），分母为 0，在报告、汇总表与视频片尾卡中规范记为 `N/A`。
 
 ### 5.2 双粒度步数 `Avg Steps (HL / Sim)` 是什么？
 - **HL (`steps`)**：高层动作/规划步数（每次抓取尝试、复位重定位、搬运放置各计 1 步，例如一次抓空再重抓入篮通常是 `4` 步）。

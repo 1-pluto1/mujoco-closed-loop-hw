@@ -10,13 +10,6 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-if [[ -f "$REPO_ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$REPO_ROOT/.env"
-  set +a
-fi
-
 DRY_RUN=0
 EXTRA_ARGS=()
 for arg in "$@"; do
@@ -26,6 +19,13 @@ for arg in "$@"; do
     EXTRA_ARGS+=("$arg")
   fi
 done
+
+if [[ "$DRY_RUN" -eq 0 && -f "$REPO_ROOT/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$REPO_ROOT/.env"
+  set +a
+fi
 
 if [[ -n "${PYTHON_BIN:-}" ]]; then
   PY="$PYTHON_BIN"
@@ -64,6 +64,7 @@ CMD=(
   --first-grasp-offset "$OFFSET_X" "$OFFSET_Y"
   --record-video
   --save-keyframes
+  --fail-fast
   --exp-id "$EXP_ID"
 )
 if [[ "${#EXTRA_ARGS[@]}" -gt 0 ]]; then
@@ -84,4 +85,21 @@ fi
 
 "${CMD[@]}"
 "${CASE_CMD[@]}"
-echo "[smoke] Done -> logs/$EXP_ID/summary.md | videos/${EXP_ID}_ep01_seed0.mp4"
+
+SUMMARY_JSON="$REPO_ROOT/logs/$EXP_ID/summary.json"
+if [[ ! -s "$SUMMARY_JSON" ]]; then
+  echo "[smoke] ERROR: Expected summary not found -> $SUMMARY_JSON" >&2
+  exit 1
+fi
+VALID_COUNT="$("$PY" -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); print(d.get("summary", {}).get("num_valid_episodes", 0))' "$SUMMARY_JSON")"
+if [[ "$VALID_COUNT" -lt 1 ]]; then
+  echo "[smoke] ERROR: Smoke test produced 0 valid episodes (see $SUMMARY_JSON)." >&2
+  exit 1
+fi
+RECORDED_MP4="$("$PY" -c 'import json, pathlib, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); eps = d.get("episodes") or []; vp = (eps[0].get("video_path") or "") if eps else ""; p = pathlib.Path(vp); p = p if p.is_absolute() else pathlib.Path(sys.argv[2]) / p; print(p if (vp and p.is_file() and p.stat().st_size > 0) else "")' "$SUMMARY_JSON" "$REPO_ROOT")"
+if [[ -z "$RECORDED_MP4" ]]; then
+  echo "[smoke] ERROR: Expected smoke recording MP4 was not created (see $SUMMARY_JSON)." >&2
+  exit 1
+fi
+
+echo "[smoke] Done -> logs/$EXP_ID/summary.md | $RECORDED_MP4"

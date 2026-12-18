@@ -87,6 +87,68 @@ def _extract_json(text: str) -> Dict[str, Any]:
     return json.loads(text)
 
 
+_PLACEHOLDER_KEY_MARKERS = (
+    "your-api-key",
+    "your_api_key",
+    "sk-your-",
+    "placeholder",
+    "replace-me",
+    "replace_me",
+    "changeme",
+    "example-key",
+    "example_key",
+    "dummy-key",
+    "dummy_key",
+    "put-your",
+    "insert-your",
+)
+
+
+def is_placeholder_api_key(key: str) -> bool:
+    """Return True if an API key is an unedited template placeholder."""
+    val = (key or "").strip()
+    if not val:
+        return False
+    low = val.lower()
+    if (low.startswith("<") and low.endswith(">")) or low in ("xxx", "xxxx", "none", "null"):
+        return True
+    return any(marker in low for marker in _PLACEHOLDER_KEY_MARKERS)
+
+
+def _is_canonical_origin(
+    url: str,
+    expected_host: str,
+    allowed_paths: Tuple[str, ...] = ("", "/", "/v1", "/v1/"),
+) -> bool:
+    """Return True iff URL is exact HTTPS default-port origin with no userinfo/query/fragment or extra slashes."""
+    raw = (url or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except Exception:
+        return False
+    if (parsed.scheme or "").lower() != "https":
+        return False
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
+        return False
+    if (parsed.hostname or "").lower() != expected_host:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    if parsed.query or parsed.fragment or "?" in raw or "#" in raw:
+        return False
+    return parsed.path in allowed_paths
+
+
+def _is_canonical_deepseek_url(url: str) -> bool:
+    return _is_canonical_origin(url, "api.deepseek.com")
+
+
+def _is_canonical_openai_url(url: str) -> bool:
+    return _is_canonical_origin(url, "api.openai.com")
+
+
 @dataclass
 class VLMConfig:
     api_key: str = ""
@@ -99,16 +161,79 @@ class VLMConfig:
 
     @classmethod
     def from_env(cls, camera_mode: str = "both") -> "VLMConfig":
-        key = (
-            os.environ.get("VLM_API_KEY")
-            or os.environ.get("DEEPSEEK_LOW_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        )
-        base_url = os.environ.get("VLM_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
-        model = os.environ.get("VLM_MODEL") or "deepseek-flash"
-        json_mode = os.environ.get("VLM_JSON_MODE", "").strip().lower() in ("1", "true", "yes")
+        def _env(name: str) -> str:
+            return (os.environ.get(name) or "").strip()
+
+        def _real_key(val: str) -> str:
+            return val if (val and not is_placeholder_api_key(val)) else ""
+
+        vlm_key_raw = _env("VLM_API_KEY")
+        vlm_base = _env("VLM_BASE_URL")
+        ds_key_raw = _env("DEEPSEEK_LOW_API_KEY") or _env("DEEPSEEK_API_KEY")
+        ds_base = _env("DEEPSEEK_BASE_URL")
+        openai_key_raw = _env("OPENAI_API_KEY")
+        openai_base = _env("OPENAI_BASE_URL")
+        model_override = _env("VLM_MODEL")
+
+        vlm_key = _real_key(vlm_key_raw)
+        ds_key = _real_key(ds_key_raw)
+        openai_key = _real_key(openai_key_raw)
+
+        # Bind provider-specific credentials strictly to exact canonical HTTPS origins so
+        # an unrelated provider key (e.g. OPENAI_API_KEY) is NEVER sent to DeepSeek,
+        # arbitrary subdomains, non-HTTPS/nonstandard-port URLs, or custom gateways.
+        if vlm_base:
+            base_url = vlm_base
+            is_canon_ds = _is_canonical_deepseek_url(vlm_base)
+            is_canon_oa = _is_canonical_openai_url(vlm_base)
+            if vlm_key:
+                key = vlm_key
+            elif is_canon_ds and ds_key:
+                key = ds_key
+            elif is_canon_oa and openai_key:
+                key = openai_key
+            elif vlm_key_raw:
+                key = vlm_key_raw
+            elif is_canon_ds and ds_key_raw:
+                key = ds_key_raw
+            elif is_canon_oa and openai_key_raw:
+                key = openai_key_raw
+            else:
+                key = ""
+            default_model = "gpt-4o-mini" if is_canon_oa else "deepseek-flash"
+            model = model_override or (_env("OPENAI_MODEL") if is_canon_oa else "") or default_model
+        elif vlm_key:
+            key = vlm_key
+            base_url = ds_base or "https://api.deepseek.com"
+            model = model_override or "deepseek-flash"
+        elif ds_key:
+            base_url = ds_base or "https://api.deepseek.com"
+            key = ds_key if _is_canonical_deepseek_url(base_url) else ""
+            model = model_override or "deepseek-flash"
+        elif ds_base:
+            # Explicit DEEPSEEK_BASE_URL without a real DeepSeek/VLM key: refuse to borrow OPENAI_API_KEY.
+            key = vlm_key_raw or (ds_key_raw if _is_canonical_deepseek_url(ds_base) else "")
+            base_url = ds_base
+            model = model_override or "deepseek-flash"
+        elif openai_key:
+            base_url = openai_base or "https://api.openai.com/v1"
+            key = openai_key if _is_canonical_openai_url(base_url) else ""
+            model = model_override or _env("OPENAI_MODEL") or "gpt-4o-mini"
+        elif vlm_key_raw or ds_key_raw:
+            # Preserve placeholder key so setup_env.sh and VLMClient emit a clear PLACEHOLDER diagnostic.
+            key = vlm_key_raw or ds_key_raw
+            base_url = "https://api.deepseek.com"
+            model = model_override or "deepseek-flash"
+        elif openai_key_raw:
+            base_url = openai_base or "https://api.openai.com/v1"
+            key = openai_key_raw if _is_canonical_openai_url(base_url) else ""
+            model = model_override or _env("OPENAI_MODEL") or "gpt-4o-mini"
+        else:
+            key = ""
+            base_url = openai_base or "https://api.deepseek.com"
+            model = model_override or "deepseek-flash"
+
+        json_mode = _env("VLM_JSON_MODE").lower() in ("1", "true", "yes")
         return cls(
             api_key=key,
             base_url=base_url.rstrip("/"),
@@ -128,7 +253,14 @@ class VLMClient:
     def __init__(self, config: VLMConfig):
         if not config.api_key:
             raise RuntimeError(
-                "Missing VLM API key. Export DEEPSEEK_LOW_API_KEY (or VLM_API_KEY / OPENAI_API_KEY)."
+                f"Missing VLM API key for endpoint '{config.base_url}'. "
+                "Export DEEPSEEK_LOW_API_KEY (for DeepSeek), OPENAI_API_KEY (for OpenAI), "
+                "or VLM_API_KEY (required when using a custom VLM_BASE_URL)."
+            )
+        if is_placeholder_api_key(config.api_key):
+            raise RuntimeError(
+                "Placeholder VLM API key detected (e.g. 'sk-your-api-key-here'). "
+                "Edit .env and configure a real API key before running."
             )
         self.config = config
         self.call_count = 0
@@ -138,7 +270,13 @@ class VLMClient:
         self._scheme = parsed_base.scheme or "https"
         self._host = parsed_base.hostname or ""
         self._port = parsed_base.port or (443 if self._scheme == "https" else 80)
-        joined_path = f"{parsed_base.path.rstrip('/')}/v1/chat/completions"
+        base_path = parsed_base.path.rstrip("/")
+        if base_path.endswith("/chat/completions"):
+            joined_path = base_path
+        elif base_path.endswith("/v1"):
+            joined_path = f"{base_path}/chat/completions"
+        else:
+            joined_path = f"{base_path}/v1/chat/completions"
         self._path = f"{joined_path}?{parsed_base.query}" if parsed_base.query else joined_path
         self._full_url = urllib.parse.urlunsplit((self._scheme, parsed_base.netloc, joined_path, parsed_base.query, ""))
         self._ssl_ctx = ssl.create_default_context() if self._scheme == "https" else None

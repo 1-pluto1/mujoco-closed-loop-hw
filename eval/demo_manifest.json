@@ -1,0 +1,53 @@
+{
+  "title": "MuJoCo Tabletop Closed-Loop Manipulation",
+  "subtitle": "Global RGB-D + Wrist RGB Perception, VLM Verification & Autonomous Recovery (LIBERO Task 5)",
+  "clips": [
+    {
+      "chapter_badge": "CH 01 | OPEN-LOOP BASELINE",
+      "title": "Open-Loop Fails Under +55mm Offset (Seed 1)",
+      "subtitle": "Shuffled 6-object scene: 1 initial grounding call, then blind execution with no recovery (0/100)",
+      "video": "videos/ablation_libero_libero_object_t5_G2_open_loop_no_recovery_ep02_seed1.mp4",
+      "log": "logs/ablation_libero_libero_object_t5_G2_open_loop_no_recovery/ep_02_seed1.jsonl",
+      "summary": "logs/ablation_libero_libero_object_t5_G2_open_loop_no_recovery/summary.json"
+    },
+    {
+      "chapter_badge": "CH 02 | CLOSED-LOOP RECOVERY",
+      "title": "Missed-Grasp Autonomous Recovery (Same Seed 1)",
+      "subtitle": "Same shuffled scene: dual-view VLM + 0.001m cue catches MISSED_GRASP -> resets & recovers",
+      "video": "videos/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam_ep02_seed1.mp4",
+      "log": "logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_02_seed1.jsonl",
+      "summary": "logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/summary.json"
+    },
+    {
+      "chapter_badge": "CH 03 | WRONG-OBJECT RECOVERY",
+      "title": "Milk-Carton Wrong-Object Recovery (Seed 7)",
+      "subtitle": "Attempt #2 lifts milk carton (0.065m) -> VLM flags WRONG_OBJECT -> releases & grasps target",
+      "video": "videos/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam_ep08_seed7.mp4",
+      "log": "logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_08_seed7.jsonl",
+      "summary": "logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/summary.json"
+    },
+    {
+      "chapter_badge": "CH 04 | WRIST VISUAL SERVO",
+      "title": "Recovery + Eye-in-Hand Wrist Servo (Seed 2)",
+      "subtitle": "Attempt #1 fails target lift (VLM flags WRONG_OBJECT) -> wrist servo refines X by -20.8mm",
+      "video": "videos/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo_ep03_seed2.mp4",
+      "log": "logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/ep_03_seed2.jsonl",
+      "summary": "logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/summary.json"
+    },
+    {
+      "chapter_badge": "CH 05 | PHYSICS STRESS TEST",
+      "title": "0.35x Friction & 2.0x Mass Slip Recovery (Seed 8)",
+      "subtitle": "Attempt #2 pinches & slips off slippery 2x-mass can -> re-centers on Attempt #3 & places",
+      "video": "videos/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress_ep09_seed8.mp4",
+      "log": "logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/ep_09_seed8.jsonl",
+      "summary": "logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/summary.json"
+    }
+  ],
+  "results_dirs": [
+    "logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam",
+    "logs/ablation_libero_libero_object_t5_G2_open_loop_no_recovery",
+    "logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only",
+    "logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress",
+    "logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo"
+  ]
+}

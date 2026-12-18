@@ -44,13 +44,32 @@ LIBERO_BASKET_XY = (0.00, 0.26)
 
 
 def _find_libero_object_bddl_dir() -> Path | None:
+    import importlib.util
+    import os
+
+    candidates: List[Path] = []
+    if os.environ.get("LIBERO_ROOT"):
+        candidates.append(Path(os.environ["LIBERO_ROOT"]).expanduser())
+    candidates.append(REPO_ROOT / "third_party" / "LIBERO")
+    spec = importlib.util.find_spec("libero")
+    if spec and spec.submodule_search_locations:
+        for loc in spec.submodule_search_locations:
+            p = Path(loc)
+            candidates.append(p.parent)
+            candidates.append(p)
     ora_sources = Path.home() / ".local" / "share" / "ora" / "sources"
-    if not ora_sources.exists():
-        return None
-    for p in sorted(ora_sources.glob("LIBERO-PRO-*")):
-        bddl_dir = p / "libero" / "libero" / "bddl_files" / "libero_object"
-        if bddl_dir.is_dir():
-            return bddl_dir
+    if ora_sources.exists():
+        candidates.extend(sorted(ora_sources.glob("LIBERO-PRO-*")))
+
+    for root in candidates:
+        for rel in (
+            Path("libero") / "libero" / "bddl_files" / "libero_object",
+            Path("libero") / "bddl_files" / "libero_object",
+            Path("bddl_files") / "libero_object",
+        ):
+            bddl_dir = root / rel
+            if bddl_dir.is_dir():
+                return bddl_dir
     return None
 
 
@@ -190,7 +209,7 @@ def test_observation_has_zero_ground_truth_pose_fields() -> None:
 def test_parse_bddl_target_objects_all_libero_object_tasks() -> None:
     bddl_dir = _find_libero_object_bddl_dir()
     if bddl_dir is None:
-        pytest.skip("LIBERO-PRO BDDL files not installed on this machine")
+        pytest.skip("LIBERO BDDL files not installed (run scripts/setup_env.sh --with-libero or set LIBERO_ROOT)")
 
     bddl_files = sorted(bddl_dir.glob("*.bddl"))
     assert len(bddl_files) == 10

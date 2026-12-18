@@ -754,3 +754,82 @@ def test_build_demo_video_hud_crop_wrong_object_chip_and_zero_sign() -> None:
     assert segs[0].live_score_during == 0 and segs[4].live_score_during == 0 and segs[4].live_score_at_end == 50
     assert segs[5].live_score_during == 50 and segs[5].live_score_at_end == 100
     assert segs[5].src_end == 400
+
+
+def test_run_15_episodes_nonzero_exit_on_all_errors_and_na_recovery_formatting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_15_episodes, "REPO_ROOT", tmp_path)
+
+    class DummyEnv:
+        def __init__(self, cfg):
+            self.config = cfg
+
+        def close(self):
+            pass
+
+    class FailingAgent:
+        def __init__(self, env, vlm, config):
+            pass
+
+        def run_episode(self, *args, **kwargs):
+            raise RuntimeError("VLM HTTP 401 Unauthorized")
+
+    monkeypatch.setattr(run_15_episodes, "make_env", lambda cfg: DummyEnv(cfg))
+    monkeypatch.setattr(run_15_episodes, "VLMClient", lambda cfg: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_15_episodes, "ClosedLoopAgent", FailingAgent)
+
+    rc = run_15_episodes.main(["--episodes", "1", "--exp-id", "all_error_exp"])
+    assert rc == 1
+    s = json.loads((tmp_path / "logs" / "all_error_exp" / "summary.json").read_text(encoding="utf-8"))
+    assert s["summary"]["num_valid_episodes"] == 0
+    assert s["summary"]["num_error_episodes"] == 1
+    md = (tmp_path / "logs" / "all_error_exp" / "summary.md").read_text(encoding="utf-8")
+    assert "| N/A |" in md
+
+    # Ablation comparison table prints N/A when recovery_triggers == 0 (e.g. G2 open-loop)
+    args = run_ablation.build_parser().parse_args([])
+    g2 = run_ablation.AblationGroup("G2_open_loop_no_recovery", "open_loop", "both", 1.0, 1.0, False)
+    comp = run_ablation.format_comparison_markdown(
+        args,
+        [
+            (
+                g2,
+                {
+                    "num_episodes": 15,
+                    "num_valid_episodes": 15,
+                    "num_error_episodes": 0,
+                    "success_rate": 0.0,
+                    "avg_stage_score": 3.33,
+                    "avg_steps": 2.0,
+                    "avg_sim_steps": 353.0,
+                    "recovery_triggers": 0,
+                    "recovery_success_rate": 0.0,
+                    "avg_duration_sec": 19.5,
+                    "avg_tokens_per_episode": 1378.0,
+                },
+            )
+        ],
+    )
+    assert "| N/A |" in comp
+
+    # auto_discover_clips excludes demo.mp4 / demo_*.mp4 and respects video_prefix
+    vdir = tmp_path / "videos"
+    ldir = tmp_path / "logs"
+    vdir.mkdir(exist_ok=True)
+    ldir.mkdir(exist_ok=True)
+    for name in ("demo.mp4", "demo_reproduced.mp4", "other_ep01_seed0.mp4", "t5_G1_ep01_seed0.mp4"):
+        (vdir / name).write_bytes(b"mp4")
+    clips = build_demo_video.auto_discover_clips(vdir, ldir, video_prefix="t5_")
+    assert [c.video_path.name for c in clips] == ["t5_G1_ep01_seed0.mp4"]
+
+    # Tracked curated 5-chapter manifest exists and references valid committed logs/summaries
+    manifest_path = REPO_ROOT / "eval" / "demo_manifest.json"
+    assert manifest_path.is_file()
+    mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(mdata["clips"]) == 5
+    for clip in mdata["clips"]:
+        assert (REPO_ROOT / clip["log"]).is_file()
+        assert (REPO_ROOT / clip["summary"]).is_file()
+    for rdir in mdata["results_dirs"]:
+        assert (REPO_ROOT / rdir / "summary.json").is_file()

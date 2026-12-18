@@ -20,7 +20,7 @@ Everything needed to understand the system, write the paper, build presentation 
 | **[`docs/demo_storyboard_and_pre_guide.md`](docs/demo_storyboard_and_pre_guide.md)** | **Demo Failure Analysis & Pre Guide**: chapter-by-chapter timestamps, every failure & recovery breakdown, 10-slide PPT outline, Pre script, and 8 Q&A answers |
 | **[`docs/paper_and_ppt_assets.md`](docs/paper_and_ppt_assets.md)** | **Ready-to-Use Tables & Figure Gallery**: 5-group benchmark & latency/token tables, 15×5 episode matrix, curated keyframes with bilingual captions, and academic wording pitfalls |
 | **[`report/report_en.md`](report/report_en.md)** / **[`report/report_zh.md`](report/report_zh.md)** | **Completed Bilingual Technical Reports** (English & Simplified Chinese, populated with verified A40 results) |
-| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **Verified 5-Group × 15-Episode A40 Benchmark Table** (backed by 75 raw `.jsonl` traces & dual-view keyframes) |
+| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **Verified 5-Group × 15-Episode A40 Benchmark Table** (backed by 75 raw `.jsonl` traces & 225 keyframes: 172 dual-view + 53 `G3` global-only) |
 
 ### Verified 5-Group Benchmark Snapshot (`libero_object` Task 5, 15 Shuffled Eps / Group, `+55 mm` 1st-Grasp X Offset)
 
@@ -79,12 +79,13 @@ flowchart LR
 │   ├── run_15_episodes.py       # 15-episode randomized benchmark & telemetry exporter
 │   ├── run_ablation.py          # G1-G5 ablation orchestrator & Markdown comparison generator
 │   ├── extract_failure_cases.py # Recovery & failure VLM timeline / keyframe extractor
-│   └── build_demo_video.py      # 2-3 min annotated H.264 (yuv420p) demo compiler
+│   ├── build_demo_video.py      # 2-3 min annotated H.264 (yuv420p) demo compiler
+│   └── demo_manifest.json       # Tracked 5-chapter curated storyboard manifest for videos/demo.mp4
 ├── scripts/                     # One-click setup, test, smoke & full reproduction scripts
 │   ├── setup_env.sh             # Virtualenv setup, pinned LIBERO install & self-check
-│   ├── run_tests.sh             # Offline CPU pytest suite (40 unit tests)
+│   ├── run_tests.sh             # Offline CPU pytest suite (42 unit tests)
 │   ├── run_smoke.sh             # 1-episode missed-grasp recovery verification & recording
-│   └── run_all.sh               # End-to-end G1-G4/G5 evaluation + 2-3 min demo video build
+│   └── run_all.sh               # End-to-end G1-G5 evaluation + 2-3 min demo video reproduction
 ├── docs/                        # Complete self-service guides (architecture, storyboard, PPT/Pre, assets)
 │   ├── README.md                # Documentation reading map
 │   ├── system_walkthrough.md    # End-to-end architecture, code map, concepts & Fast-RUA/PEAR comparison
@@ -127,18 +128,19 @@ bash scripts/setup_env.sh --check-only
 ## Quickstart (One-Click Scripts)
 
 ```bash
-# Run offline CPU unit tests (38 tests, no GPU/MuJoCo required)
+# Run offline CPU unit tests (42 tests, no GPU/MuJoCo required)
 bash scripts/run_tests.sh
 
-# Run a 1-episode closed-loop smoke test (injected first-grasp offset -> VLM detection -> re-grasp)
+# Run a 1-episode closed-loop smoke test (fail-fast + artifact check: offset -> VLM detection -> re-grasp)
 bash scripts/run_smoke.sh
 
-# Run the complete 15-episode ablation suite (G1-G4), extract timelines, and compile the 2-3 min demo video
+# Run the complete 5-group x 15-episode ablation suite (G1-G5), extract timelines, and build videos/demo_reproduced.mp4
+# (preserves tracked videos/demo.mp4; uses tracked eval/demo_manifest.json automatically for Task 5)
 bash scripts/run_all.sh
 
-# Optional: resume an interrupted run, include G5 (wrist servo), or run a subset (supports --dry-run)
+# Optional: resume committed logs/ (metrics-only if raw MP4s are absent), skip G5, or run a subset (supports --dry-run)
 RESUME=1 bash scripts/run_all.sh
-INCLUDE_WRIST_SERVO=1 bash scripts/run_all.sh
+INCLUDE_WRIST_SERVO=0 RECORD_FIRST_N=3 bash scripts/run_all.sh
 ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ```
 
@@ -164,6 +166,10 @@ ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ## Manual CLI Reference
 
 ```bash
+# Activate virtualenv and export .env credentials before running manual Python commands
+source .venv/bin/activate
+set -a && source .env && set +a
+
 # Custom 15-episode randomized evaluation
 MUJOCO_GL=egl python3 eval/run_15_episodes.py \
   --backend libero --suite libero_object --task-id 5 \
@@ -174,13 +180,13 @@ MUJOCO_GL=egl python3 eval/run_15_episodes.py \
 # Run selected ablation groups
 MUJOCO_GL=egl python3 eval/run_ablation.py \
   --backend libero --suite libero_object --task-id 5 \
-  --episodes 15 --camera-size 384 --record-first-n 3 --include-wrist-servo
+  --episodes 15 --camera-size 384 --record-first-n 15 --include-wrist-servo
 
 # Extract recovery candidates, failure timelines & keyframe pointers
 python3 eval/extract_failure_cases.py --exp-dir logs/<experiment_id>
 
-# Compile a strict 2-3 minute annotated H.264 (yuv420p) demo video
-python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo.mp4
+# Reproduce the exact 5-chapter curated H.264 demo video (requires recorded raw clips in videos/)
+python3 eval/build_demo_video.py --manifest eval/demo_manifest.json --strict-duration --output videos/demo_reproduced.mp4
 ```
 
 > **Backend Note**: All primary experiments and tests target **LIBERO (MuJoCo)**. `env/robotwin_env.py` is provided as an optional adapter for RoboTwin 2.0 on GPU hosts with `ROBOTWIN_ROOT` configured.

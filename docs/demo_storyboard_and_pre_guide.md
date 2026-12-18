@@ -1,12 +1,12 @@
 # 演示视频分镜剖析、失败案例素材与 PPT / Pre 制作指南
 
-> **文档用途**：本文档系统梳理最终成品演示视频 [`videos/demo.mp4`](../videos/demo.mp4)（`150.05 s`，`1280×720 H.264`）中**全部 5 个章节的每一次失败与自主恢复过程**、对应原始日志与双视角关键帧路径、全量实验中的 **4 例真实闭环失败案例**，以及可直接复用的 **10 页 PPT 结构建议、Pre 口头讲稿框架与高频答辩 Q&A**。所有数据均严格来自实验室 NVIDIA A40 集群 5 组 75 局全量评测日志（[`logs/ablation_libero_libero_object_t5_comparison.md`](../logs/ablation_libero_libero_object_t5_comparison.md)），零虚构。
+> **文档用途**：本文档系统梳理最终成品演示视频 [`videos/demo.mp4`](../videos/demo.mp4)（`150.05 s`，`1280×720 H.264`，对应可复现分镜清单 [`eval/demo_manifest.json`](../eval/demo_manifest.json)）中**全部 5 个章节的每一次失败与自主恢复过程**、对应原始日志与关键帧路径（`G1/G2/G4/G5` 为 `1024×540` 双视角，`G3` 为 `512×540` 单全局视角）、全量实验中的 **4 例真实闭环失败案例**，以及可直接复用的 **10 页 PPT 结构建议、Pre 口头讲稿框架与高频答辩 Q&A**。所有数据均严格来自实验室 NVIDIA A40 集群 5 组 75 局全量评测日志（[`logs/ablation_libero_libero_object_t5_comparison.md`](../logs/ablation_libero_libero_object_t5_comparison.md)），零虚构。
 
 ---
 
 ## 1. 演示视频总览与精确时间轴
 
-- **视频文件**：[`videos/demo.mp4`](../videos/demo.mp4)（`02:30` / `150.05 s`，`3001 帧 @ 20 fps`，`1.14×` 播放倍速，`35.3 MB`，单层帧精确外置字幕 + 去剧透动态里程碑胶囊 + 动态阶段分 `0→50→100`）
+- **视频文件**：[`videos/demo.mp4`](../videos/demo.mp4)（`02:30` / `150.05 s`，`3001 帧 @ 20 fps`，`1.14×` 播放倍速，`35.3 MB`，单层帧精确外置字幕 + 去剧透动态里程碑胶囊 + 动态阶段分 `0→50→100`）；分镜清单已入库 [`eval/demo_manifest.json`](../eval/demo_manifest.json)（本地具备 5 段原始录屏时可通过 `python3 eval/build_demo_video.py --manifest eval/demo_manifest.json --strict-duration --output videos/demo_reproduced.mp4` 完整复现）。
 - **测试场景**：LIBERO `libero_object` Task 5（*“pick up the tomato sauce and place it in the basket”*），桌面包含 **1 个目标物体（番茄酱罐）+ 5 个干扰物（牛奶、黄油、橙汁、巧克力布丁、烧烤酱）+ 1 个目标编织篮**；每局执行确定性碰撞安全桌面洗牌，并统一在第 1 次抓取注入 `+55 mm X` 可控偏移扰动。
 
 | 章节 | 时间区间 | 对应实验组 / 局次 | 核心展示主题 | 包含的失败次数与类型 | 最终得分 |
@@ -63,9 +63,9 @@
 - **原始日志与关键帧**：[`ep_03_seed2.jsonl`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/ep_03_seed2.jsonl)、[`ep03_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a1.png) → [`ep03_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a2.png) → [`ep03_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_after_place.png)
 - **发生了什么失败与伺服修正？**
   - **失败 #1（Attempt 1 — 受扰抓取未抬起目标）**：首抓受 `+55 mm X` 偏移未能抬起目标罐（`sim_lifted=False`，`gripper_width = 0.001 m`）；全局画面中夹爪投影紧贴旁边棕色瓶，VLM 标记为 `WRONG_OBJECT` 并触发复位重定位至 `[55, 70]`（`[0.1566, 0.0391, 0.0150]`）。
-  - **腕部视觉伺服（`WRIST SERVO`）**：第 2 抓下降前，机械臂先在目标上方 `z = 0.24 m` 悬停拍摄带中心绿色十字准星的腕部特写；VLM 读出罐体位于 `[50, 63]`（偏离准星下方 13 格），经标定轴映射施加 **`dx = -20.8 mm, dy = 0.0 mm`** 精细修正，将目标点校正为 `[0.1358, 0.0391, 0.0150]`。
+  - **腕部视觉伺服（`WRIST SERVO`）**：第 2 抓下降前，控制器请求以最低净空 `clearance_z = 0.24 m`（`move_above_avoiding_obstacles()` 实际取 `max(0.24, current_eef_z)`，复位后末端常维持在 `≥ 0.30 m`）悬停拍摄带中心绿色十字准星的腕部特写；VLM 读出罐体位于 `[50, 63]`（偏离准星下方 13 格），经标定轴映射施加 **`dx = -20.8 mm, dy = 0.0 mm`** 精细修正，将目标点校正为 `[0.1358, 0.0391, 0.0150]`。
   - **恢复成功（Attempt 2）**：修正后第 2 抓一次稳固夹起目标罐（`0.0629 m`）并入篮，仅用 **4 个高层步**完成（同 `seed=2` 下无伺服的 `G1` Ep 03 需要 6 步，`G4` Ep 03 失败）。
-- **PPT / Pre 使用要点**：展示“**全局粗定位 + 腕部近景精对准**”的工程潜力；同时**务必配一句严谨权衡**：在 `G5` Ep 13 (`seed=12`) 中，`z = 0.24 m` 悬停固定光轴视差导致连续 `-X` 过调，因此 `G5` 整体成功率 `93.3%` 略低于 `G1` 的 `100%`，未来需标定悬停光轴偏置中心 $(u_0, v_0)$。
+- **PPT / Pre 使用要点**：展示“**全局粗定位 + 腕部近景精对准**”的工程潜力；同时**务必配一句严谨权衡**：在 `G5` Ep 13 (`seed=12`) 中，伺服连续 3 次给出 `-X` 修正把末端拉偏（推测与高空悬停高度下的相机-指尖视差假设有关，因未逐次记录实际悬停位姿高度需后续标定验证），因此 `G5` 整体成功率 `93.3%` 略低于 `G1` 的 `100%`，未来需在明确悬停高度下实测标定光轴偏置中心 $(u_0, v_0)$。
 
 ---
 
@@ -74,9 +74,9 @@
 - **原始日志与关键帧**：[`ep_09_seed8.jsonl`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/ep_09_seed8.jsonl)、[`ep09_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a1.png) → [`ep09_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a2.png) → [`ep09_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a3.png) → [`ep09_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_after_place.png)
 - **发生了哪两次失败？**
   1. **失败 #1（Attempt 1 — 受扰抓空 `MISSED_GRASP`）**：受 `+55 mm X` 首抓偏移抓空（`0.001 m`），复位重定位至网格 `[56, 48]`（`[-0.1516, 0.0592, 0.0223]`）。
-  2. **失败 #2（Attempt 2 — 无偏移低摩擦重物夹持滑脱 `MISSED_GRASP`！物理压力核心证据）**：
-     - 此时人为偏移已归零，腕部相机清晰可见夹爪直接夹向番茄酱罐边缘；但在 **`0.35x` 极低摩擦 + `2.0x` 双倍自重** 下，轻微偏心导致夹爪一抬升罐体就从指间**滑脱留在桌面**（`gripper_width` 合回 `0.001 m`）。
-     - 双视角 VLM 识别出 `MISSED_GRASP`，结合上一轮失败点 `[56, 48]` 的文字记忆，把目标网格微调至 `[55, 47]`（世界坐标 `[-0.1744, 0.0500, 0.0207]`，向真实质心修正约 **`2.3 cm`**）。
+  2. **失败 #2（Attempt 2 — 无偏移抓取失败与视频可见的低摩擦重物滑脱 `MISSED_GRASP`！物理压力核心证据）**：
+     - 此时人为偏移已归零，遥测记录 Attempt 2 抓取失败（`sim_lifted=False`，`gripper_width` 合回 `0.001 m`，VLM 判定 `MISSED_GRASP`）；结合录屏与关键帧 [`ep09_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep09_c1_grasp_a2.png) 可直观看到，在 **`0.35x` 极低摩擦 + `2.0x` 双倍自重**下，夹爪闭合接触罐体边缘后未能带起沉重光滑的罐体而发生滑脱。
+     - 双视角 VLM 识别出 `MISSED_GRASP`，结合上一轮失败点 `[56, 48]` 的文字记忆，将目标网格修正至 `[55, 47]`（世界坐标从 `[-0.1516, 0.0592, 0.0223]` 移至 `[-0.1744, 0.0500, 0.0207]`，平面总位移约 **`2.46 cm`**，其中 `ΔX = -2.28 cm, ΔY = -0.92 cm`）。
   3. **恢复成功（Attempt 3）**：精准对中后第 3 抓稳稳夹起沉重光滑的目标罐（`gripper_width = 0.0509 m`，全局视角可见清晰高空净空），平稳搬运入篮（`100/100`）。
 - **PPT / Pre 使用要点**：直观说明**物理参数漂移（变滑、变沉）会显著收窄抓取对中容错窗口**，而闭环失败记忆重定位能让系统在 `0.35x / 2.0x` 高压下仍维持 **93.3%（14/15）** 高成功率。
 
@@ -91,9 +91,9 @@
 | **`G3` Ep 01** (`global_only`, `seed=0`) | `50` | `MISSED_GRASP`（触达 `max_steps=12` 上限） | 缺腕部相机导致 Attempt 1 虽已抬起（`sim_lifted=True`, `0.042 m`）却被单全局视角误判为假阴性 `MISSED_GRASP`；Attempt 2 边缘浅夹（`0.0277 m`）在搬运途中真实滑脱（`slipped_during_carry=True` → `DROPPED_OUTSIDE`），掉落密集区后 4 次重抓均偏 | 保留腕部双视角；当 `gripper_width > 0.025 m` 与单视角判定冲突时引入微抬复核；跌落重抓采用前景深度聚类过滤桌面噪点 | [`ep_01_seed0.jsonl`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_01_seed0.jsonl)、[`ep01_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a1.png)、[`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_after_place.png) |
 | **`G3` Ep 13** (`global_only`, `seed=12`) | `0` | `WRONG_OBJECT`（重试耗尽） | 缺腕部近景时，VLM 面对 `0.001 m` 空夹爪与背景红色纸盒投影重叠，两次幻觉误判 `WRONG_OBJECT`，带偏重定位 | 双视角腕部特写直接消除投影歧义（同 `seed=12` 在 `G1` 与 `G4` 均 100% 成功） | [`ep_13_seed12.jsonl`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_13_seed12.jsonl)、[`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a2.png) |
 | **`G4` Ep 03** (`0.35x/2.0x`, `seed=2`) | `0` | `MISSED_GRASP`（重试耗尽） | 目标紧邻棕色瓶干扰物且极滑极沉；固定幅值防原地打转探索（`±1.2 cm`）先碰触棕色瓶触发 `WRONG_OBJECT`，反向探索又略微过调偏离罐心 | 低摩擦重物下降低下降速度并延长合爪保压；将探索偏移约束在局部 RGB-D 物体高度峰包络内 | [`ep_03_seed2.jsonl`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/ep_03_seed2.jsonl)、[`ep03_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a3.png) |
-| **`G5` Ep 13** (`wrist_servo`, `seed=12`) | `0` | `MISSED_GRASP`（重试耗尽） | 全局 RGB-D 在 Attempt 2–4 均准确给出 `x ≈ 0.152 m`（同 `seed=12` 的 `G1` Ep 13 一次抓起），但 `z = 0.24 m` 悬停腕部存在固定光轴视差，连续 3 次施加 `-X` 过调（`-40 / -11 / -19 mm`）拉偏末端 | 标定腕部相机在悬停高度下相对夹爪指尖的真实光轴零点 $(u_0, v_0)$，替代默认几何中心 `(50, 50)` | [`ep_13_seed12.jsonl`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/ep_13_seed12.jsonl)、[`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a2.png) |
+| **`G5` Ep 13** (`wrist_servo`, `seed=12`) | `0` | `MISSED_GRASP`（重试耗尽） | 全局 RGB-D 在 Attempt 2–4 均准确给出 `x ≈ 0.152 m`（同 `seed=12` 的 `G1` Ep 13 首抓受扰抓空后，于第 2 抓一次重抓成功），但腕部伺服在 `clearance_z ≥ 0.24 m` 悬停（复位后实际可达 `≥ 0.30 m`）下连续 3 次施加 `-X` 修正（`-40 / -11 / -19 mm`）拉偏末端；一种合理解释是悬停相机相对指尖存在未标定视差（待记录实际悬停位姿进一步验证） | 在受控悬停高度下记录末端位姿并标定腕部相机光轴零点 $(u_0, v_0)$，替代默认几何中心 `(50, 50)` | [`ep_13_seed12.jsonl`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/ep_13_seed12.jsonl)、[`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a2.png) |
 
-> **审校透明度注记（`G1` Ep 01）**：在 `G1` Ep 01 中，首次释放已使 LIBERO 判定完成（`_done=True`），但 VLM 误报了一次 `STILL_HOLDING` 导致后续重试为空操作。因此演示视频中未选用 `G1` Ep 01，而选用物理动作完全真实的 `G1` Ep 08（CH 03），并在代码中新增了 `retry_noop_env_done` 防护。
+> **审校透明度注记（`G1` Ep 01）**：在 `G1` Ep 01 中，首次释放已使 LIBERO 判定完成（`_done=True`），但 VLM 误报了一次 `STILL_HOLDING` 导致后续重试为空操作（若从 `bd42397` 原始统计 `15/18 = 83.3%` 中扣除该空操作，物理恢复率为 `14/17 = 82.4%`）。因此演示视频中未选用 `G1` Ep 01，而选用物理动作完全真实的 `G1` Ep 08（CH 03），并在当前 `HEAD` 代码中新增了 `retry_noop_env_done` 防护。
 
 ---
 
@@ -118,7 +118,7 @@
 
 ### 5.1 Pre 三段式主线（控时 5–8 分钟）
 1. **开场抓痛点（1 min）**：用 CH 01 开环失败引出——把大模型直接串到底层控制器，只要首抓偏几厘米就会“对着空气搬完收工”（15 局 `0%`）。
-2. **讲清怎么做（2 min）**：围绕“**零特权纯 RGB-D 反投影 + 封装 `OSC_POSE` 避障原语 + 事件驱动双视角恢复状态机**”讲三层解耦，强调**不是流式喂视频**，每局只离散调用 VLM 5–6 次。
+2. **讲清怎么做（2 min）**：围绕“**零特权纯 RGB-D 反投影 + 封装 `OSC_POSE` 避障原语 + 事件驱动双视角恢复状态机**”讲三层解耦，强调**不是流式喂视频**，闭环单局仅离散调用 VLM `3–13` 次（含定位、验收与可选伺服，组均值 `5.4–6.5` 次）。
 3. **秀证据与诚实反思（2–4 min）**：展示 5 组 75 局数据梯队（`G1 100% > G4/G5 93.3% > G3 86.7% >> G2 0%`），配合演示视频重点讲 **CH 03（无偏移真实误抓牛奶盒靠语义救回）** 与 **CH 05（`0.35x` 低摩擦 + `2.0x` 重物滑脱后对中救回）**，最后主动剖析 4 例真实失败与改进方向收尾。
 
 ### 5.2 老师高频追问标准严谨话术（8 题）
@@ -132,10 +132,10 @@
 4. **Q：动作原语是 MuJoCo 自带的 API 吗？**
    - **A**：不是。LIBERO/robosuite 提供的是最底层单步控制接口 `env.step(action)`（底层为 `OSC_POSE` 末端增量伺服）；我们在 `control/motion_primitives.py` 里通过循环调用单步接口，自己封装了比例伺服、停滞早停、高空安全净空（`z ≥ 0.30 m`）、搬运滑脱快检与安全复位这一套动作原语。
 5. **Q：Recovery 是 VLM 流式实时看视频帧触发的吗？**
-   - **A**：不是流式喂视频（太慢且太费 Token），而是**事件驱动的关键节点静态快照验收**。动作执行期间全靠本地高频物理仿真；只在“抓完抬升”和“放完撤回”两个节点拍双视角静态图 + 合法夹爪宽度 `gripper_width` 调 1 次 VLM（每局平均仅 5–6 次）。只有搬运途中的滑脱快检是纯本地毫秒级监测 `gripper_width`。
+   - **A**：不是流式喂视频（太慢且太费 Token），而是**事件驱动的关键节点静态快照验收**。动作执行期间全靠本地高频物理仿真；只在“抓完抬升（`after_grasp`，附带合法 `gripper_width` 线索）”和“放完撤回（`after_place`，纯视觉验收）”两个离散节点拍静态图调 1 次 VLM（加上初始/重定位和可选伺服，闭环单局总调用 `3–13` 次、各组均值 `5.4–6.5` 次）。只有搬运途中的滑脱快检是纯本地毫秒级监测 `gripper_width`。
 6. **Q：这本质上是 VLM Tool Use 吗？和 Fast-RUA / PEAR 有什么区别？**
    - **A**：本质上属于 Robot-Use Agent（RUA）的零样本 Harness 路线。与 **PEAR**（VLM 直接输出 3D 末端位姿 EEF）不同，我们和 **Fast-RUA** 一样把 3D 几何计算和动作执行卸载给 Python 工具；区别在于 Fast-RUA 外挂了 SAM3 分割服务并做了大规模 SFT + 在线 GRPO RL 后训练让小模型自由多轮编排，而我们在零训练条件下依托通用 VLM 的零样本语义推理，用显式双阶段恢复状态机做安全护栏，实现低成本高确定性。
 7. **Q：为什么开了腕部伺服的 `G5`（`93.3%`）反而比没开的 `G1`（`100%`）低了一局？**
-   - **A**：这是非常真实的工程权衡。在 `seed=2`（CH 04）上腕部伺服确实通过 `dx = -20.8 mm` 对齐比 `G1` 少用 2 步完成恢复；但在 `seed=12`（`G5` Ep 13）上，由于 `z = 0.24 m` 悬停高度存在固定光轴相对夹爪指尖的透视视差，伺服连续 3 次向 `-X` 过调覆盖了原本准确的全局 RGB-D 定位。改进方式是标定悬停光轴零点 $(u_0, v_0)$ 而非默认图像中心 `(50, 50)`。
+   - **A**：这是非常真实的工程权衡。在 `seed=2`（CH 04）上腕部伺服确实通过 `dx = -20.8 mm` 对齐比 `G1` 少用 2 步完成恢复；但在 `seed=12`（`G5` Ep 13）上，伺服在 `clearance_z ≥ 0.24 m` 悬停（复位后实际可达 `≥ 0.30 m`）下连续 3 次向 `-X` 修正覆盖了原本准确的全局 RGB-D 定位（推测与悬停视角下的相机-指尖视差有关，待记录实际悬停位姿验证）。改进方式是在受控悬停高度下标定光轴零点 $(u_0, v_0)$ 而非默认图像中心 `(50, 50)`。
 8. **Q：系统目前最大的局限是什么？**
    - **A**：主要有三点：（1）当前为 3-DoF 顶抓原语，未预测平面旋转角 `yaw`，面对细长或窄缝物体不如 6-DoF 灵活；（2）云端 VLM 单次约 4–5 秒，距离真机亚秒实时还需接入本地部署/推测解码；（3）腕部伺服需补齐悬停光轴偏置标定与局部深度包络约束。

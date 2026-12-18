@@ -161,6 +161,8 @@ def build_run_metadata(args: argparse.Namespace, libero_root: Path | None = None
 
 def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, records: list, out_md: Path) -> None:
     task_desc = f"{args.suite}/{args.task_id}" if args.backend == "libero" else args.robotwin_task
+    rec_trig = summary.get("recovery_triggers")
+    rec_rate_disp = "N/A" if (rec_trig is not None and int(rec_trig) == 0) else f"{summary['recovery_success_rate']*100:.1f}%"
     lines = [
         f"# Evaluation Summary: `{exp_id}`",
         "",
@@ -187,7 +189,7 @@ def write_summary_md(exp_id: str, args: argparse.Namespace, summary: dict, recor
             f"({summary.get('avg_vlm_time_sec', 0):.1f}s / {summary.get('avg_sim_time_sec', 0):.1f}s) | "
             f"{summary.get('avg_tokens_per_episode', 0):.0f} | "
             f"{summary.get('total_tokens', 0)} ({summary.get('total_cached_tokens', 0)}) | "
-            f"{summary['recovery_success_rate']*100:.1f}% |"
+            f"{rec_rate_disp} |"
         ),
         "",
         "## Per-Episode Results",
@@ -532,6 +534,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 rec = res.to_summary_dict()
                 rec["raw_log_path"] = str(ep_log.relative_to(REPO_ROOT))
+                if rec.get("video_path"):
+                    try:
+                        rec["video_path"] = str(Path(rec["video_path"]).resolve().relative_to(REPO_ROOT.resolve()))
+                    except ValueError:
+                        pass
             except Exception as exc:
                 if args.fail_fast:
                     raise
@@ -567,6 +574,12 @@ def main(argv: list[str] | None = None) -> int:
         f"AvgScore={summary['avg_stage_score']:.2f}, AvgSteps={summary['avg_steps']:.2f}/{summary['avg_sim_steps']:.0f}, "
         f"Recovery={summary['recovery_successes']}/{summary['recovery_triggers']}"
     )
+    if args.episodes > 0 and summary.get("num_valid_episodes", 0) == 0:
+        print(
+            f"[eval] ERROR: 0/{summary['num_episodes']} valid episodes completed cleanly (all episodes failed with errors).",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

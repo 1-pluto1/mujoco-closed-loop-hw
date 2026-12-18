@@ -18,9 +18,9 @@
 | **[`docs/README.md`](docs/README.md)** | **文档总导航**：按“写论文 / 做 PPT / 准备 Pre / 读代码”一键定位对应资料 |
 | **[`docs/system_walkthrough.md`](docs/system_walkthrough.md)** | **系统原理与代码全解**：端到端时序图、模块代码地图、7 大易混淆概念白话拆解、指标公式及与 Fast-RUA / PEAR 对比 |
 | **[`docs/demo_storyboard_and_pre_guide.md`](docs/demo_storyboard_and_pre_guide.md)** | **演示视频分镜剖析与 Pre 指南**：5 章精确时间轴、每一次失败/恢复拆解、4 例真实闭环失败、10 页 PPT 模板、Pre 讲稿与 8 题答辩 Q&A |
-| **[`docs/paper_and_ppt_assets.md`](docs/paper_and_ppt_assets.md)** | **论文 / PPT 素材库**：定量总表、耗时/Token 拆解表、15×5 逐局矩阵、带中英文图注的双视角关键帧图库与 6 条严谨措辞避坑清单 |
+| **[`docs/paper_and_ppt_assets.md`](docs/paper_and_ppt_assets.md)** | **论文 / PPT 素材库**：定量总表、耗时/Token 拆解表、15×5 逐局矩阵、带中英文图注的关键帧图库（172 双视角 + 53 `G3` 单视角）与 6 条严谨措辞避坑清单 |
 | **[`report/report_zh.md`](report/report_zh.md)** / **[`report/report_en.md`](report/report_en.md)** | **定稿中英文正式技术报告**（已按 A40 实测数据与关键帧全量回填） |
-| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **5 组 × 15 局 A40 实测对比总表**（附 75 局原始 `.jsonl` 与双视角关键帧） |
+| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **5 组 × 15 局 A40 实测对比总表**（附 75 局原始 `.jsonl` 与 225 张关键帧） |
 
 ### 5 组 75 局核心实验结果速览（`libero_object` Task 5，每组 15 局洗牌 + `+55 mm` 首抓偏移）
 
@@ -79,12 +79,13 @@ flowchart LR
 │   ├── run_15_episodes.py       # 15 局随机评测与全量遥测日志导出
 │   ├── run_ablation.py          # G1-G5 对照/压力实验编排与 Markdown 汇总表生成
 │   ├── extract_failure_cases.py # 恢复成功与典型失败案例时间线及关键帧提取
-│   └── build_demo_video.py      # 2~3 分钟带标题卡/章节/标注的 H.264 演示视频编译
+│   ├── build_demo_video.py      # 2~3 分钟带标题卡/章节/标注的 H.264 演示视频编译
+│   └── demo_manifest.json       # 对应 videos/demo.mp4 的 5 章节可复现分镜清单
 ├── scripts/                     # 一键环境配置、测试、验收与全量复现脚本
 │   ├── setup_env.sh             # 创建虚拟环境、安装锁定版本 LIBERO 与环境自检
-│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（40 项）
+│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（42 项）
 │   ├── run_smoke.sh             # 一键运行 1 局抓空->诊断->重抓验收并录屏
-│   └── run_all.sh               # 一键跑齐 G1-G4/G5 对照实验并合成 2~3 分钟演示视频
+│   └── run_all.sh               # 一键跑齐 G1-G5 对照实验并复现 2~3 分钟演示视频
 ├── docs/                        # 完整自助文档（原理、分镜失败剖析、PPT/Pre 指南与素材库）
 │   ├── README.md                # 文档总阅读导航
 │   ├── system_walkthrough.md    # 端到端原理、代码地图、易混淆概念与 Fast-RUA/PEAR 对比
@@ -127,18 +128,18 @@ bash scripts/setup_env.sh --check-only
 ## 快速开始（一键脚本）
 
 ```bash
-# 1. 运行离线 CPU 单元测试（38 项，无需 GPU/MuJoCo）
+# 1. 运行离线 CPU 单元测试（42 项，无需 GPU/MuJoCo）
 bash scripts/run_tests.sh
 
-# 2. 单局快速验收（注入首抓偏移 -> VLM 检测抓空 -> 自动重抓成功，导出录屏与关键帧）
+# 2. 单局快速验收（开启 fail-fast 与产物校验：首抓偏移 -> VLM 检测抓空 -> 自动重抓并录屏）
 bash scripts/run_smoke.sh
 
-# 3. 端到端全量复现（G1-G4 x 15 局对照实验 + 案例时间线提取 + 合成 2~3 分钟演示视频）
+# 3. 端到端全量复现（默认跑齐 G1-G5 x 15 局 + 案例时间线提取 + 输出 videos/demo_reproduced.mp4，不覆盖已入库 videos/demo.mp4）
 bash scripts/run_all.sh
 
-# 可选：断点续跑、包含 G5 腕部视觉伺服组，或按组筛选运行（支持 --dry-run 预览命令）
+# 可选：断点续跑（克隆后无原始 MP4 时自动做指标续跑并保留 videos/demo.mp4）、只跑 G1-G4 或按组筛选（支持 --dry-run）
 RESUME=1 bash scripts/run_all.sh
-INCLUDE_WRIST_SERVO=1 bash scripts/run_all.sh
+INCLUDE_WRIST_SERVO=0 RECORD_FIRST_N=3 bash scripts/run_all.sh
 ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ```
 
@@ -164,6 +165,10 @@ ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ## 常用手动命令
 
 ```bash
+# 运行手动 Python 命令前，请先激活虚拟环境并加载 .env 密钥
+source .venv/bin/activate
+set -a && source .env && set +a
+
 # 自定义 15 局随机评测
 MUJOCO_GL=egl python3 eval/run_15_episodes.py \
   --backend libero --suite libero_object --task-id 5 \
@@ -174,13 +179,13 @@ MUJOCO_GL=egl python3 eval/run_15_episodes.py \
 # 运行多组对照/压力实验
 MUJOCO_GL=egl python3 eval/run_ablation.py \
   --backend libero --suite libero_object --task-id 5 \
-  --episodes 15 --camera-size 384 --record-first-n 3 --include-wrist-servo
+  --episodes 15 --camera-size 384 --record-first-n 15 --include-wrist-servo
 
 # 提取恢复成功候选与典型失败案例（含 VLM 时间线与关键帧路径）
 python3 eval/extract_failure_cases.py --exp-dir logs/<experiment_id>
 
-# 严格按 2~3 分钟区间合成带标题卡与结果汇总的演示视频（H.264 yuv420p）
-python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo.mp4
+# 使用入库 5 章节分镜清单复现 2~3 分钟演示视频（需本地具备原始录屏）
+python3 eval/build_demo_video.py --manifest eval/demo_manifest.json --strict-duration --output videos/demo_reproduced.mp4
 ```
 
 > **后端说明**：本项目主实验与验收基于 **LIBERO（MuJoCo）** 完成；`env/robotwin_env.py` 为 RoboTwin 2.0 预留的可选 GPU 适配接口（需配置 `ROBOTWIN_ROOT`）。
