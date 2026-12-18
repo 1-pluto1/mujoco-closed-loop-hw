@@ -56,7 +56,7 @@ flowchart LR
 │   └── build_demo_video.py      # 2~3 分钟带标题卡/章节/标注的 H.264 演示视频编译
 ├── scripts/                     # 一键环境配置、测试、验收与全量复现脚本
 │   ├── setup_env.sh             # 创建虚拟环境、安装锁定版本 LIBERO 与环境自检
-│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（30 项）
+│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（38 项）
 │   ├── run_smoke.sh             # 一键运行 1 局抓空->诊断->重抓验收并录屏
 │   └── run_all.sh               # 一键跑齐 G1-G4/G5 对照实验并合成 2~3 分钟终版视频
 ├── report/                      # 正式中英文学术课程报告
@@ -96,7 +96,7 @@ bash scripts/setup_env.sh --check-only
 ## 快速开始（一键脚本）
 
 ```bash
-# 1. 运行离线 CPU 单元测试（30 项，无需 GPU/MuJoCo）
+# 1. 运行离线 CPU 单元测试（38 项，无需 GPU/MuJoCo）
 bash scripts/run_tests.sh
 
 # 2. 单局快速验收（注入首抓偏移 -> VLM 检测抓空 -> 自动重抓成功，导出录屏与关键帧）
@@ -105,7 +105,8 @@ bash scripts/run_smoke.sh
 # 3. 端到端全量复现（G1-G4 x 15 局对照实验 + 案例时间线提取 + 合成 2~3 分钟演示视频）
 bash scripts/run_all.sh
 
-# 可选：包含 G5 腕部视觉伺服组，或按组筛选运行（支持 --dry-run 预览命令）
+# 可选：断点续跑、包含 G5 腕部视觉伺服组，或按组筛选运行（支持 --dry-run 预览命令）
+RESUME=1 bash scripts/run_all.sh
 INCLUDE_WRIST_SERVO=1 bash scripts/run_all.sh
 ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ```

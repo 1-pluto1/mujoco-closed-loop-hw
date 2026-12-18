@@ -60,7 +60,7 @@ flowchart LR
 
 为在不读取仿真真值坐标的前提下为底层运动原语提供精确的三维目标点，系统在 `control/vision_estimator.py` 与 `control/vlm_client.py` 中实现了基于坐标网格与深度反投影的两步视觉定位流程：
 
-1. **独立全局图网格定位**：在第三人称全局图（`agentview`）上将图像双倍上采样并叠加 0–100 归一化黄色坐标网格（每 10% 一条网格线、每 20% 标注刻度）。调用 `ground_scene()` 时始终发送**单独的全局图**而非双视角拼接图，从根源上避免 VLM 在拼接图上将水平坐标 $x \in [0, 100]$ 误读减半的常见误差。VLM 输出结构化 JSON，包含目标物体描述、目标归一化中心 $(x_{\text{norm}}, y_{\text{norm}})$、目标容器中心及不少于 3 步的执行计划。
+1. **独立全局图网格定位**：在第三人称全局图（`agentview`）上将图像按最大边长 `512px` 缩放并叠加 0–100 归一化黄色坐标网格（每 10% 一条网格线、每 20% 标注刻度）。调用 `ground_scene()` 时始终发送**单独的全局图**而非双视角拼接图，从根源上避免 VLM 在拼接图上将水平坐标 $x \in [0, 100]$ 误读减半的常见误差。VLM 输出结构化 JSON，包含目标物体描述、目标归一化中心 $(x_{\text{norm}}, y_{\text{norm}})$、目标容器中心及不少于 3 步的执行计划。
 2. **针孔相机深度反投影**：将 $(x_{\text{norm}}, y_{\text{norm}})$ 映射至直立深度图上的像素坐标 $(u, v)$，取 $5\times 5$ 邻域内有效深度（$0.1\,\text{m} < d < 5.0\,\text{m}$）的中值 $z_m$ 以抑制边缘噪声，沿视线方向叠加表面内偏置 $\delta_s$（默认 $0.025\,\text{m}$）近似物体质心深度 $z_{\text{eff}} = z_m + \delta_s$，随后利用相机内参 $K \in \mathbb{R}^{3\times 3}$ 与相机到世界坐标系外参 $T_{w,c} \in \mathrm{SE}(3)$ 反投影得到三维世界坐标：
 
 $$
@@ -73,13 +73,13 @@ $$
 ### 2.3 底层 `OSC_POSE` 运动原语与避障控制
 
 底层控制模块（`control/motion_primitives.py`）基于 `TabletopEnv.step_osc(dpos, gripper)` 封装了可复用的操作空间运动原语：
-- **比例末端伺服（`move_to`）**：每步计算末端位置误差 $\mathbf{e} = \mathbf{p}_{\text{target}} - \mathbf{p}_{\text{eef}}$，输出限幅控制量 $\Delta\mathbf{p} = \mathrm{clip}(k_p \mathbf{e}, -1, 1)$（$k_p=6.0$），直至 $\|\mathbf{e}\| < \text{tol}$ 或达到单原语步数上限。
+- **比例末端伺服（`move_to`）**：每步计算末端位置误差 $\mathbf{e} = \mathbf{p}_{\text{target}} - \mathbf{p}_{\text{eef}}$，输出限幅控制量 $\Delta\mathbf{p} = \mathrm{clip}(k_p \mathbf{e}, -1, 1)$（$k_p=6.0$），直至 $\|\mathbf{e}\| < \text{tol}$、触发停滞早停（连续 10 步位移 $< 2\,\text{mm}$）或达到单原语步数上限。
 - **避障水平平移（`move_above_avoiding_obstacles`）**：在任意水平移动前，先将末端垂直抬升至安全净空高度 $z_{\text{clear}} \ge 0.30\,\text{m}$（高于所有桌面干扰物与目标篮筐边缘），再水平巡航至目标上方，有效避免撞倒路径上的干扰物。
 - **抓取抬起与搬运放置**：`approach_grasp_and_lift` 按“张开夹爪 → 高空悬停 → 垂直下降 → 闭合夹持 → 垂直抬升供视觉校验”顺序执行；`transport_and_place` 在高空搬运至篮筐上方后下降释放并安全退回。
 
 ### 2.4 双阶段闭环校验与自主恢复状态机
 
-在闭环模式（`closed_loop`）下，系统在**抓取后（`after_grasp`）**与**放置后（`after_place`）**两个关键节点调用 `verify_state()`，将带网格的全局视图与腕部近景视图左右拼接后回传 VLM 进行结构化诊断，并驱动显式恢复状态机（`control/closed_loop_agent.py`）：
+在闭环模式（`closed_loop`）下，系统在**抓取后（`after_grasp`）**与**放置后（`after_place`）**两个关键节点调用 `verify_state()`，将无多余网格遮挡的全局视图与腕部近景视图左右拼接后回传 VLM 进行结构化诊断，并驱动显式恢复状态机（`control/closed_loop_agent.py`）：
 
 | 阶段 | VLM 诊断状态 | 异常语义 | 自主恢复策略 |
 |---|---|---|---|
@@ -90,6 +90,8 @@ $$
 | `after_place` | `DROPPED_OUTSIDE` | 物体滑落于篮筐外部桌面 | 执行 `release_and_reset_pose()` 复位 → 调用独立全局图 `ground_scene()` 重定位掉落目标 → 进入新一轮重抓与重放周期 |
 
 **可选腕部视觉精细伺服（`--wrist-servo`）**：在进入下降抓取前，机械臂先悬停于目标上方 $0.24\,\text{m}$ 处拍摄带中心绿色十字准星的腕部特写，由 VLM 读出目标在腕部视野中的偏移 $(u_w, v_w)$，依据标定轴映射与有界限幅（默认单次最大修正 $0.045\,\text{m}$）微调抓取 XY 坐标，进一步消除全局视角反投影残差。
+
+**失败记忆反馈、防原地打转与本体滑脱快检**：每次恢复重定位均向 `ground_scene()` 传入上一轮失败状态与坐标摘要以引导 VLM 反思修正；若重定位结果落入此前失败点 $1.5\,\text{cm}$ 范围内，状态机自动施加有界微扰探索以打破局部遮挡或深度残差造成的原地死循环。同时，`verify_state()` 结合合法的机械臂本体信号 `gripper_width` 辅助识别空夹，并在搬运途中持续监测夹爪闭合突变以提前中断半路滑脱并转入恢复。
 
 **防死循环机制**：系统严格约束单周期最大抓取重试次数（`max_grasp_retries=3`）、最大放置周期重试次数（`max_place_retries=1`）以及单局最大高层步数（`max_total_steps=12`），并在触发上限时记录明确失败原因（如 `MAX_STEPS_EXCEEDED` 或末次 VLM 异常状态）后优雅终止。
 

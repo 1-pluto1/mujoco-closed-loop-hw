@@ -658,15 +658,15 @@ def render_results_card(
     draw.rounded_rectangle((tbl_x0, tbl_y0, tbl_x1, tbl_y1), radius=12, fill=BG_PANEL, outline=BORDER_SUBTLE, width=2)
 
     cols = [
-        ("Experiment / Group", 320),
-        ("Mode", 130),
-        ("Fric", 70),
-        ("Mass", 70),
-        ("Eps", 55),
-        ("Success", 105),
-        ("Avg Score", 110),
-        ("Avg Steps", 105),
-        ("Rec Rate", 120),
+        ("Experiment / Group", 300),
+        ("Mode", 125),
+        ("Fric", 65),
+        ("Mass", 65),
+        ("Eps", 50),
+        ("Success", 100),
+        ("Score", 90),
+        ("Steps (HL/Sim)", 155),
+        ("Rec Rate", 115),
     ]
     cx = tbl_x0 + 22
     draw.rectangle((tbl_x0 + 2, tbl_y0 + 2, tbl_x1 - 2, tbl_y0 + 48), fill=(28, 42, 68))
@@ -690,10 +690,12 @@ def render_results_card(
             succ = float(s.get("success_rate", 0.0)) * 100.0
             score = float(s.get("avg_stage_score", 0.0))
             steps = float(s.get("avg_steps", 0.0))
+            sim_steps = s.get("avg_sim_steps")
+            steps_disp = f"{steps:.1f} / {float(sim_steps):.0f}" if sim_steps is not None else f"{steps:.2f}"
             rec_r = float(s.get("recovery_success_rate", 0.0)) * 100.0
             disp_name = _ascii_safe(name)
-            if len(disp_name) > 29:
-                disp_name = disp_name[:26] + "..."
+            if len(disp_name) > 27:
+                disp_name = disp_name[:24] + "..."
 
             row_vals = [
                 (disp_name, TEXT_PRIMARY),
@@ -703,7 +705,7 @@ def render_results_card(
                 (f"{n_ep}", TEXT_SECONDARY),
                 (f"{succ:.1f}%", ACCENT_GREEN if succ >= 80.0 else (ACCENT_AMBER if succ >= 40.0 else ACCENT_CORAL)),
                 (f"{score:.1f}", TEXT_PRIMARY),
-                (f"{steps:.2f}", TEXT_SECONDARY),
+                (steps_disp, TEXT_SECONDARY),
                 (f"{rec_r:.1f}%", ACCENT_CYAN),
             ]
             cx = tbl_x0 + 22
@@ -784,6 +786,64 @@ def _read_video_frames(video_path: Path) -> Tuple[List[np.ndarray], float]:
     return frames, src_fps
 
 
+_DEFAULT_READ_VIDEO_FRAMES = _read_video_frames
+
+
+def _probe_video_info(video_path: Path) -> Tuple[int, float]:
+    """Count exact decodable frames and read FPS in O(1) memory."""
+    reader = imageio.get_reader(str(video_path))
+    try:
+        meta = reader.get_meta_data()
+        src_fps = float(meta.get("fps", 20.0) or 20.0)
+        n_frames = 0
+        for _ in reader:
+            n_frames += 1
+        return n_frames, src_fps
+    finally:
+        reader.close()
+
+
+class _SequentialVideoCursor:
+    """O(1)-memory sequential video frame reader for monotonically non-decreasing indices."""
+
+    def __init__(self, video_path: Path, in_memory_frames: Optional[List[np.ndarray]] = None):
+        self._video_path = video_path
+        self._frames = in_memory_frames
+        self._reader = None if in_memory_frames is not None else imageio.get_reader(str(video_path))
+        self._iter = None if self._reader is None else iter(self._reader)
+        self._cur_idx = -1
+        self._cur_frame: Optional[np.ndarray] = None
+
+    def get(self, idx: int) -> np.ndarray:
+        if self._frames is not None:
+            if idx < 0 or idx >= len(self._frames):
+                raise RuntimeError(f"Frame index {idx} out of range for in-memory clip of length {len(self._frames)}.")
+            return self._frames[idx]
+        assert self._iter is not None
+        if idx < self._cur_idx:
+            raise RuntimeError(f"Non-monotonic frame access requested ({idx} < {self._cur_idx}).")
+        while self._cur_idx < idx:
+            try:
+                self._cur_frame = np.asarray(next(self._iter))
+                self._cur_idx += 1
+            except StopIteration as exc:
+                raise RuntimeError(
+                    f"Premature EOF in {self._video_path}: requested frame {idx}, stream ended at {self._cur_idx}."
+                ) from exc
+        if self._cur_frame is None:
+            raise RuntimeError(f"Video stream {self._video_path} ended before yielding any frame.")
+        return self._cur_frame
+
+    def close(self) -> None:
+        if self._reader is not None:
+            try:
+                self._reader.close()
+            except Exception:
+                pass
+            self._reader = None
+            self._iter = None
+
+
 def compute_playback_speed(
     raw_clip_durations: List[float],
     total_freeze_sec: float,
@@ -823,16 +883,23 @@ def compile_demo_video(
     if not clips:
         raise ValueError("No input clips found to compile demo video.")
 
-    loaded_clips: List[Tuple[ClipEntry, List[np.ndarray], float, List[ClipEventSegment]]] = []
+    # Pass 1: probe clip durations without holding all uncompressed frames in RAM simultaneously.
+    use_streaming = _read_video_frames is _DEFAULT_READ_VIDEO_FRAMES
+    loaded_clips: List[Tuple[ClipEntry, int, float, List[ClipEventSegment], Optional[List[np.ndarray]]]] = []
     raw_durations: List[float] = []
     total_freeze_sec = 0.0
     for c in clips:
-        frames, src_fps = _read_video_frames(c.video_path)
-        if not frames:
+        if use_streaming and c.video_path.is_file():
+            n_src, src_fps = _probe_video_info(c.video_path)
+            mem_frames = None
+        else:
+            mem_frames, src_fps = _read_video_frames(c.video_path)
+            n_src = len(mem_frames)
+        if n_src <= 0:
             continue
         segs = build_event_segments(c.events, c.episode_meta)
-        loaded_clips.append((c, frames, src_fps, segs))
-        raw_durations.append(len(frames) / src_fps)
+        loaded_clips.append((c, n_src, src_fps, segs, mem_frames))
+        raw_durations.append(n_src / src_fps)
         total_freeze_sec += sum(s.freeze_sec for s in segs)
 
     if not loaded_clips:
@@ -852,7 +919,7 @@ def compile_demo_video(
     clip_play_counts: List[int] = []
     clip_freeze_counts: List[List[int]] = []
     clip_freeze_triggers: List[Dict[int, List[int]]] = []
-    for (_, frames, src_fps, segs), raw_d in zip(loaded_clips, raw_durations):
+    for (_, _n_src, _src_fps, segs, _mem), raw_d in zip(loaded_clips, raw_durations):
         n_play = max(1, int(round((raw_d / speed) * fps)))
         clip_play_counts.append(n_play)
         f_counts = [int(round(s.freeze_sec * fps)) for s in segs]
@@ -981,8 +1048,8 @@ def compile_demo_video(
             writer.append_data(title_arr)
             frame_counter += 1
 
-        # 2. Chapters + Annotated Clips
-        for (entry, frames, _src_fps, segs), chap_frames, n_play, f_counts, trig_map in zip(
+        # 2. Chapters + Annotated Clips (streamed one clip & one frame at a time)
+        for (entry, n_src, _src_fps, segs, mem_frames), chap_frames, n_play, f_counts, trig_map in zip(
             loaded_clips, chapter_frames_list, clip_play_counts, clip_freeze_counts, clip_freeze_triggers
         ):
             chap_img = render_chapter_card(entry, segs, width=width, height=height)
@@ -991,65 +1058,69 @@ def compile_demo_video(
                 writer.append_data(chap_arr)
                 frame_counter += 1
 
-            n_src = len(frames)
-            for k in range(n_play):
-                prog = k / max(1, n_play - 1)
-                src_idx = min(n_src - 1, int(k * (n_src / n_play)))
-                active_idx = len(segs) - 1
-                for si, seg in enumerate(segs):
-                    if seg.t_start <= prog <= seg.t_end:
-                        active_idx = si
-                        break
-                active_seg = segs[active_idx]
+            cursor = _SequentialVideoCursor(entry.video_path, in_memory_frames=mem_frames)
+            try:
+                for k in range(n_play):
+                    prog = k / max(1, n_play - 1)
+                    src_idx = min(n_src - 1, int(k * (n_src / n_play)))
+                    src_frame = cursor.get(src_idx)
+                    active_idx = len(segs) - 1
+                    for si, seg in enumerate(segs):
+                        if seg.t_start <= prog <= seg.t_end:
+                            active_idx = si
+                            break
+                    active_seg = segs[active_idx]
 
-                ann_img = render_annotated_frame(
-                    src_frame=frames[src_idx],
-                    entry=entry,
-                    segments=segs,
-                    active_seg=active_seg,
-                    clip_progress=prog,
-                    global_time_s=frame_counter / fps,
-                    total_time_s=total_time_s,
-                    is_freeze=False,
-                    width=width,
-                    height=height,
-                )
-                if save_preview_dir is not None and not captured_clip_preview and prog >= 0.35:
-                    cp = save_preview_dir / "annotated_clip_preview.png"
-                    ann_img.save(cp)
-                    saved_previews.append(str(cp))
-                    captured_clip_preview = True
-
-                writer.append_data(np.asarray(ann_img))
-                frame_counter += 1
-
-                # Emit pre-scheduled freeze-frame callout(s) at deterministic playback index k
-                for fr_si in trig_map.get(k, []):
-                    fr_count = f_counts[fr_si]
-                    if fr_count <= 0:
-                        continue
-                    fr_seg = segs[fr_si]
-                    fr_img = render_annotated_frame(
-                        src_frame=frames[src_idx],
+                    ann_img = render_annotated_frame(
+                        src_frame=src_frame,
                         entry=entry,
                         segments=segs,
-                        active_seg=fr_seg,
+                        active_seg=active_seg,
                         clip_progress=prog,
                         global_time_s=frame_counter / fps,
                         total_time_s=total_time_s,
-                        is_freeze=True,
+                        is_freeze=False,
                         width=width,
                         height=height,
                     )
-                    if save_preview_dir is not None and not captured_clip_preview:
+                    if save_preview_dir is not None and not captured_clip_preview and prog >= 0.35:
                         cp = save_preview_dir / "annotated_clip_preview.png"
-                        fr_img.save(cp)
+                        ann_img.save(cp)
                         saved_previews.append(str(cp))
                         captured_clip_preview = True
-                    fr_arr = np.asarray(fr_img)
-                    for _ in range(fr_count):
-                        writer.append_data(fr_arr)
-                        frame_counter += 1
+
+                    writer.append_data(np.asarray(ann_img))
+                    frame_counter += 1
+
+                    # Emit pre-scheduled freeze-frame callout(s) at deterministic playback index k
+                    for fr_si in trig_map.get(k, []):
+                        fr_count = f_counts[fr_si]
+                        if fr_count <= 0:
+                            continue
+                        fr_seg = segs[fr_si]
+                        fr_img = render_annotated_frame(
+                            src_frame=src_frame,
+                            entry=entry,
+                            segments=segs,
+                            active_seg=fr_seg,
+                            clip_progress=prog,
+                            global_time_s=frame_counter / fps,
+                            total_time_s=total_time_s,
+                            is_freeze=True,
+                            width=width,
+                            height=height,
+                        )
+                        if save_preview_dir is not None and not captured_clip_preview:
+                            cp = save_preview_dir / "annotated_clip_preview.png"
+                            fr_img.save(cp)
+                            saved_previews.append(str(cp))
+                            captured_clip_preview = True
+                        fr_arr = np.asarray(fr_img)
+                        for _ in range(fr_count):
+                            writer.append_data(fr_arr)
+                            frame_counter += 1
+            finally:
+                cursor.close()
 
         # 3. Closing Quantitative Results Summary Card
         res_img = render_results_card(results, width=width, height=height)

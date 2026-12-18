@@ -58,6 +58,7 @@ OFFSET_X="${OFFSET_X:-0.055}"
 GRASP_NOISE_STD="${GRASP_NOISE_STD:-0.0}"
 INCLUDE_WRIST_SERVO="${INCLUDE_WRIST_SERVO:-0}"
 ABLATION_GROUPS="${ABLATION_GROUPS:-}"
+RESUME="${RESUME:-0}"
 DEMO_OUT="${DEMO_OUT:-videos/demo_final_2_3min.mp4}"
 
 ABLATION_CMD=(
@@ -74,6 +75,9 @@ ABLATION_CMD=(
 )
 if [[ "$INCLUDE_WRIST_SERVO" == "1" ]]; then
   ABLATION_CMD+=(--include-wrist-servo)
+fi
+if [[ "$RESUME" == "1" ]]; then
+  ABLATION_CMD+=(--resume)
 fi
 if [[ -n "$ABLATION_GROUPS" ]]; then
   # shellcheck disable=SC2206

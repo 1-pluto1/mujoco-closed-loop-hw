@@ -447,3 +447,204 @@ def test_build_demo_video_strict_emitted_frames_and_exact_padding(
     )
     assert stats["total_frames"] == emitted["count"]
     assert 120.0 <= emitted["count"] / 20.0 <= 180.0
+
+
+def test_run_15_episodes_fault_tolerance_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_15_episodes, "REPO_ROOT", tmp_path)
+
+    class DummyEnv:
+        def __init__(self, cfg):
+            self.config = cfg
+
+        def close(self):
+            pass
+
+    attempt_counts = {"ep1": 0, "ep2": 0}
+
+    class FlakyAgent:
+        def __init__(self, env, vlm, config):
+            pass
+
+        def run_episode(self, episode_idx, seed, task_name, log_path, video_path, save_keyframes_dir):
+            key = f"ep{episode_idx}"
+            attempt_counts[key] += 1
+            if episode_idx == 2 and attempt_counts[key] == 1:
+                raise RuntimeError("VLM HTTP 503 outage")
+            log_path.write_text('{"step": 0}\n', encoding="utf-8")
+
+            class OkRes:
+                def to_summary_dict(self):
+                    return {
+                        "episode_idx": episode_idx,
+                        "seed": seed,
+                        "success": True,
+                        "grasped_target": True,
+                        "stage_score": 100,
+                        "steps": 4,
+                        "sim_steps": 300,
+                        "vlm_calls": 5,
+                        "duration_sec": 10.0,
+                        "recovery_triggers": 1,
+                        "recovery_successes": 1,
+                        "failure_reason": "",
+                        "video_path": "",
+                    }
+
+            return OkRes()
+
+    monkeypatch.setattr(run_15_episodes, "make_env", lambda cfg: DummyEnv(cfg))
+    monkeypatch.setattr(run_15_episodes, "VLMClient", lambda cfg: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_15_episodes, "ClosedLoopAgent", FlakyAgent)
+
+    # First pass: ep2 fails with EPISODE_ERROR, ep1 succeeds and checkpoints cleanly
+    rc1 = run_15_episodes.main(["--episodes", "2", "--exp-id", "resume_exp"])
+    assert rc1 == 0
+    s1 = json.loads((tmp_path / "logs" / "resume_exp" / "summary.json").read_text(encoding="utf-8"))
+    assert len(s1["episodes"]) == 2
+    assert s1["episodes"][0]["success"] is True
+    assert s1["episodes"][1]["failure_reason"].startswith("EPISODE_ERROR:")
+    # P1.3: Infrastructure error does NOT dilute valid success_rate denominator
+    assert s1["summary"]["num_valid_episodes"] == 1
+    assert s1["summary"]["num_error_episodes"] == 1
+    assert s1["summary"]["success_rate"] == pytest.approx(1.0)
+
+    # P1.1: Resume with incompatible perturbation config must NOT reuse old records
+    meta_mismatch = dict(s1["metadata"], first_grasp_offset=[0.09, 0.0])
+    assert run_15_episodes.is_experiment_complete(
+        tmp_path / "logs" / "resume_exp" / "summary.json",
+        expected_meta=meta_mismatch,
+        expected_keys={(1, 0)},
+        repo_root=tmp_path,
+    ) is False
+
+    # P1.1: Duplicate or surplus episode rows cannot satisfy multi-episode completeness
+    dup_summary = tmp_path / "logs" / "dup_exp" / "summary.json"
+    dup_summary.parent.mkdir(parents=True, exist_ok=True)
+    dup_summary.write_text(
+        json.dumps({"metadata": s1["metadata"], "episodes": [s1["episodes"][0], s1["episodes"][0]]}),
+        encoding="utf-8",
+    )
+    assert run_15_episodes.is_experiment_complete(
+        dup_summary,
+        expected_meta=s1["metadata"],
+        expected_keys={(1, 0), (2, 1)},
+        repo_root=tmp_path,
+    ) is False
+
+    # Second pass with --resume: skips ep1 (attempt_counts['ep1'] stays 1) and retries ep2 cleanly!
+    rc2 = run_15_episodes.main(["--episodes", "2", "--exp-id", "resume_exp", "--resume"])
+    assert rc2 == 0
+    assert attempt_counts == {"ep1": 1, "ep2": 2}
+    s2 = json.loads((tmp_path / "logs" / "resume_exp" / "summary.json").read_text(encoding="utf-8"))
+    assert s2["summary"]["num_valid_episodes"] == 2
+    assert s2["summary"]["num_error_episodes"] == 0
+    assert s2["summary"]["success_rate"] == pytest.approx(1.0)
+    assert s2["summary"]["avg_sim_steps"] == pytest.approx(300.0)
+
+    # Complete + duplicate [1, 2, 2], complete + surplus [1, 2, 3], and fractional seed 1.5 must all be rejected
+    ep3_log = tmp_path / "logs" / "resume_exp" / "ep_03_seed2.jsonl"
+    ep3_log.write_text('{"step": 0}\n', encoding="utf-8")
+    ep3_rec = dict(s2["episodes"][1], episode_idx=3, seed=2, raw_log_path=str(ep3_log.relative_to(tmp_path)))
+    frac_rec = dict(s2["episodes"][1], seed=1.5)
+    for bad_rows in (
+        [s2["episodes"][0], s2["episodes"][1], s2["episodes"][1]],
+        [s2["episodes"][0], s2["episodes"][1], ep3_rec],
+        [s2["episodes"][0], frac_rec],
+    ):
+        bad_p = tmp_path / "logs" / "resume_exp" / "bad_summary.json"
+        bad_p.write_text(json.dumps({"metadata": s2["metadata"], "episodes": bad_rows}), encoding="utf-8")
+        assert run_15_episodes.is_experiment_complete(
+            bad_p,
+            expected_meta=s2["metadata"],
+            expected_keys={(1, 0), (2, 1)},
+            repo_root=tmp_path,
+        ) is False
+
+
+def test_streaming_video_cursor_production_path_and_premature_eof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2.9 & P2.10: Exercise production streaming path via fake imageio.get_reader (not _read_video_frames)
+    fake_mp4 = tmp_path / "stream.mp4"
+    fake_mp4.write_bytes(b"placeholder")
+    src_frames = [np.full((16, 32, 3), i, dtype=np.uint8) for i in range(6)]
+
+    class FakeReader:
+        def __init__(self, frames_list):
+            self._frames = frames_list
+
+        def get_meta_data(self):
+            return {"fps": 20.0}
+
+        def __iter__(self):
+            return iter(self._frames)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(build_demo_video.imageio, "get_reader", lambda p: FakeReader(src_frames))
+    n_f, fps = build_demo_video._probe_video_info(fake_mp4)
+    assert n_f == 6 and fps == pytest.approx(20.0)
+
+    cursor = build_demo_video._SequentialVideoCursor(fake_mp4)
+    try:
+        assert int(cursor.get(0)[0, 0, 0]) == 0
+        assert int(cursor.get(2)[0, 0, 0]) == 2
+        assert int(cursor.get(2)[0, 0, 0]) == 2  # repeated index reuses current frame
+        assert int(cursor.get(5)[0, 0, 0]) == 5
+        with pytest.raises(RuntimeError, match="Premature EOF"):
+            cursor.get(6)
+    finally:
+        cursor.close()
+
+
+def test_libero_lazy_depth_and_cached_calibration() -> None:
+    from env.base import EnvConfig
+    from env.libero_env import LiberoTabletopEnv
+
+    env = LiberoTabletopEnv.__new__(LiberoTabletopEnv)
+    env.config = EnvConfig(camera_size=16, record_video=False)
+    env.recorded_frames = []
+    env._current_subtitle = ""
+    env.env_step_count = 0
+    env.instruction = "pick can"
+    env._done = False
+    env._cached_K = None
+    env._cached_T_w_c = None
+
+    counters = {"K": 0, "T": 0, "depth": 0}
+    env._get_K = lambda sim, cam, h, w: (counters.__setitem__("K", counters["K"] + 1) or np.eye(3))
+    env._get_T = lambda sim, cam: (counters.__setitem__("T", counters["T"] + 1) or np.eye(4))
+    env._get_real_depth = lambda sim, d: (counters.__setitem__("depth", counters["depth"] + 1) or d)
+
+    raw = {
+        "agentview_image": np.zeros((16, 16, 3), dtype=np.uint8),
+        "robot0_eye_in_hand_image": np.zeros((16, 16, 3), dtype=np.uint8),
+        "agentview_depth": np.ones((16, 16, 1), dtype=np.float32),
+        "robot0_eef_pos": np.array([0.1, 0.2, 0.3]),
+        "robot0_gripper_qpos": np.array([0.02, -0.02]),
+    }
+
+    class FakeRawEnv:
+        env = SimpleNamespace(sim=object())
+
+        def step(self, action):
+            return raw, 0.0, False, {}
+
+    env._env = FakeRawEnv()
+    env._last_raw_obs = raw
+
+    # 5 inner step_osc calls should compute K/T once and NEVER invoke expensive depth conversion
+    for _ in range(5):
+        o = env.step_osc(np.zeros(3), gripper=-1.0)
+        assert o.global_depth_m.size == 0
+        assert o.gripper_width == pytest.approx(0.04)
+    assert counters["K"] == 1 and counters["T"] == 1 and counters["depth"] == 0
+
+    # Full get_observation() computes RGB-D on demand and still reuses cached K/T
+    full = env.get_observation()
+    assert full.global_rgb.shape == (16, 16, 3)
+    assert full.global_depth_m.shape == (16, 16)
+    assert counters["K"] == 1 and counters["T"] == 1 and counters["depth"] == 1

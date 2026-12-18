@@ -56,7 +56,7 @@ flowchart LR
 │   └── build_demo_video.py      # 2-3 min annotated H.264 (yuv420p) demo compiler
 ├── scripts/                     # One-click setup, test, smoke & full reproduction scripts
 │   ├── setup_env.sh             # Virtualenv setup, pinned LIBERO install & self-check
-│   ├── run_tests.sh             # Offline CPU pytest suite (30 unit tests)
+│   ├── run_tests.sh             # Offline CPU pytest suite (38 unit tests)
 │   ├── run_smoke.sh             # 1-episode missed-grasp recovery verification & recording
 │   └── run_all.sh               # End-to-end G1-G4/G5 evaluation + 2-3 min demo video build
 ├── report/                      # Formal bilingual technical reports (English & Chinese)
@@ -96,7 +96,7 @@ bash scripts/setup_env.sh --check-only
 ## Quickstart (One-Click Scripts)
 
 ```bash
-# Run offline CPU unit tests (30 tests, no GPU/MuJoCo required)
+# Run offline CPU unit tests (38 tests, no GPU/MuJoCo required)
 bash scripts/run_tests.sh
 
 # Run a 1-episode closed-loop smoke test (injected first-grasp offset -> VLM detection -> re-grasp)
@@ -105,7 +105,8 @@ bash scripts/run_smoke.sh
 # Run the complete 15-episode ablation suite (G1-G4), extract timelines, and compile the 2-3 min demo video
 bash scripts/run_all.sh
 
-# Optional: include G5 (wrist visual servoing), or run a subset of groups (supports --dry-run)
+# Optional: resume an interrupted run, include G5 (wrist servo), or run a subset (supports --dry-run)
+RESUME=1 bash scripts/run_all.sh
 INCLUDE_WRIST_SERVO=1 bash scripts/run_all.sh
 ABLATION_GROUPS="G1 G3" EPISODES=15 bash scripts/run_all.sh
 ```

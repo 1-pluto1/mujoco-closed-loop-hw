@@ -168,7 +168,13 @@ class DummyVLM:
             "image_upload_kb": 12.0 * n,
         }
 
-    def ground_scene(self, instruction: str, global_rgb: np.ndarray, wrist_rgb: np.ndarray) -> Dict[str, Any]:
+    def ground_scene(
+        self,
+        instruction: str,
+        global_rgb: np.ndarray,
+        wrist_rgb: np.ndarray,
+        feedback: str = "",
+    ) -> Dict[str, Any]:
         resp = (
             self.ground_responses.pop(0)
             if self.ground_responses
@@ -180,7 +186,7 @@ class DummyVLM:
                 "steps": ["locate", "grasp", "place"],
             }
         )
-        self.calls.append(("ground_scene", resp))
+        self.calls.append(("ground_scene", {"resp": resp, "feedback": feedback}))
         return resp
 
     def wrist_align(self, instruction: str, target_name: str, wrist_rgb: np.ndarray) -> Dict[str, Any]:
@@ -206,6 +212,7 @@ class DummyVLM:
         target_name: str,
         goal_name: str,
         attempt: int,
+        gripper_width: Optional[float] = None,
     ) -> Dict[str, Any]:
         if stage == "after_grasp":
             resp = (
@@ -271,6 +278,7 @@ def _patch_fast_motion(agent: ClosedLoopAgent, env: DummyEnv) -> Dict[str, List[
         release_z_offset=0.10,
         release_hold_steps=18,
         label_prefix="place",
+        slip_min_width=0.0,
     ):
         trace["place_calls"].append(
             {
@@ -279,6 +287,7 @@ def _patch_fast_motion(agent: ClosedLoopAgent, env: DummyEnv) -> Dict[str, List[
                 "release_z_offset": release_z_offset,
                 "release_hold_steps": release_hold_steps,
                 "label_prefix": label_prefix,
+                "slip_min_width": slip_min_width,
             }
         )
         idx = env._place_call_idx
@@ -713,3 +722,219 @@ def test_agent_config_validates_wrist_servo_and_noise_params() -> None:
         AgentConfig(wrist_servo_axis_map=(1.0, float("nan")))
     with pytest.raises(ValueError, match="grasp_noise_std_m"):
         AgentConfig(grasp_noise_std_m=-0.1)
+
+
+def test_grid_capping_and_clean_verify_views() -> None:
+    from control.vision_estimator import draw_coordinate_grid
+    from control.vlm_client import stitch_views
+
+    rgb_384 = np.zeros((384, 384, 3), dtype=np.uint8)
+    grid_img = draw_coordinate_grid(rgb_384, scale=2, max_dim=512)
+    assert grid_img.size == (512, 512)
+
+    verify_img = stitch_views(rgb_384, rgb_384, camera_mode="both", with_grid=False, max_dim=512)
+    assert verify_img.size == (768, 384 + 28)
+
+
+def test_motion_stall_early_exit_and_slip_detection() -> None:
+    class StuckEnv(DummyEnv):
+        def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
+            self.env_step_count += 1
+            return self.get_observation()
+
+    env_stuck = StuckEnv()
+    mp = MotionPrimitives(env_stuck)
+    mp.move_to(np.array([0.5, 0.5, 0.3]), max_steps=80, stall_window=10, stall_tol=0.002)
+    assert mp.last_move_stalled is True
+    assert env_stuck.env_step_count == 10
+
+    class SlippingEnv(DummyEnv):
+        def __init__(self):
+            super().__init__()
+            self._grip_w = 0.05
+
+        def get_observation(self) -> Observation:
+            obs = super().get_observation()
+            obs.gripper_width = self._grip_w
+            return obs
+
+        def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
+            self.env_step_count += 1
+            self.eef_pos = self.eef_pos + dpos * 0.005
+            if self.env_step_count >= 3:
+                self._grip_w = 0.002  # dropped object -> fingers closed
+            return self.get_observation()
+
+    env_slip = SlippingEnv()
+    mp_slip = MotionPrimitives(env_slip)
+    mp_slip.transport_and_place(
+        goal_xyz=np.array([0.4, 0.4, 0.05]),
+        clearance_z=0.30,
+        slip_min_width=0.006,
+    )
+    assert mp_slip.last_transport_slipped is True
+    assert env_slip.env_step_count < 20
+
+
+def test_failure_feedback_and_anti_stuck_exploration(tmp_path: Path) -> None:
+    env = DummyEnv()
+    env.grasp_outcomes = [False, False, True]
+    env.place_outcomes = [True]
+    vlm = DummyVLM(
+        ground_responses=[
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+        ],
+        verify_grasp_responses=[
+            {"status": "MISSED_GRASP", "needs_recovery": True, "recovery_action": "OPEN_LIFT_REALIGN_RETRY", "reason": "slightly left"},
+            {"status": "MISSED_GRASP", "needs_recovery": True, "recovery_action": "OPEN_LIFT_REALIGN_RETRY", "reason": "still missed"},
+            {"status": "GRASPED", "needs_recovery": False, "recovery_action": "NONE", "reason": "held"},
+        ],
+    )
+    agent = ClosedLoopAgent(env, vlm, AgentConfig(mode="closed_loop", max_grasp_retries=3))
+    trace = _patch_fast_motion(agent, env)
+    res = agent.run_episode(1, 0, "t5", tmp_path / "ep.jsonl")
+    assert res.success is True
+    # Second and third ground_scene calls received non-empty failure feedback
+    ground_calls = [payload for name, payload in vlm.calls if name == "ground_scene"]
+    assert len(ground_calls) == 3
+    assert "MISSED_GRASP" in ground_calls[1]["feedback"]
+    # Anti-stuck exploration nudged attempt #2 target away from identical repeated failed point
+    assert not np.allclose(trace["grasp_targets"][0][:2], trace["grasp_targets"][1][:2])
+
+
+def test_vlm_client_keepalive_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    from control.vlm_client import VLMClient
+
+    calls = {"requests": 0, "conns": 0}
+
+    class FakeResp:
+        def __init__(self, status: int, body: str, will_close: bool = False):
+            self.status = status
+            self._body = body.encode("utf-8")
+            self.will_close = will_close
+
+        def read(self) -> bytes:
+            return self._body
+
+    class FakeConn:
+        def __init__(self, host, port, timeout=60, context=None):
+            calls["conns"] += 1
+            self.closed = False
+
+        def request(self, method, path, body=None, headers=None):
+            calls["requests"] += 1
+            if calls["requests"] == 2:
+                raise http.client.RemoteDisconnected("closed idle")
+
+        def getresponse(self):
+            return FakeResp(200, '{"choices":[{"message":{"content":"{\\"ok\\": true}"}}]}')
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", FakeConn)
+    client = VLMClient(VLMConfig(api_key="sk-test", base_url="https://api.example.com"))
+    st1, _ = client._post_json(b"{}")
+    assert st1 == 200 and calls["conns"] == 1
+    # Second call hits RemoteDisconnected on stale socket and transparently reconnects once
+    st2, _ = client._post_json(b"{}")
+    assert st2 == 200 and calls["conns"] == 2
+    assert client.call_count == 3  # 1 initial + 1 broken reused + 1 reconnected physical POST
+    client.close()
+
+    # Query string in base_url is preserved cleanly after /v1/chat/completions
+    q_client = VLMClient(VLMConfig(api_key="sk-test", base_url="https://api.example.com/proxy?api-version=2025"))
+    assert q_client._path == "/proxy/v1/chat/completions?api-version=2025"
+
+    # Reset during resp.read() after headers arrived must NOT retry/double-POST and must close socket
+    class ResetOnReadResp:
+        status = 200
+        will_close = False
+
+        def read(self):
+            raise ConnectionResetError("reset mid-body")
+
+    class ResetOnReadConn:
+        def __init__(self, *a, **kw):
+            pass
+
+        def request(self, *a, **kw):
+            pass
+
+        def getresponse(self):
+            return ResetOnReadResp()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", ResetOnReadConn)
+    rc_client = VLMClient(VLMConfig(api_key="sk-test", base_url="https://api.example.com"))
+    rc_client._conn = ResetOnReadConn()  # simulate reused socket
+    from PIL import Image
+
+    with pytest.raises(RuntimeError, match="after response headers"):
+        rc_client._chat_json("sys", "user", Image.new("RGB", (16, 16)))
+    assert rc_client.call_count == 1
+    assert rc_client._conn is None
+
+    # Slowly advancing arm (0.5mm over 10 steps) must NOT false-trigger stall early-exit
+    class SlowAdvanceEnv(DummyEnv):
+        def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
+            self.env_step_count += 1
+            self.eef_pos = self.eef_pos + np.array([0.00005, 0.0, 0.0])
+            return self.get_observation()
+
+    slow_env = SlowAdvanceEnv()
+    mp_slow = MotionPrimitives(slow_env)
+    mp_slow.move_to(np.array([0.5, 0.0, 0.3]), max_steps=15, stall_window=10, stall_tol=0.002)
+    assert mp_slow.last_move_stalled is False
+    assert slow_env.env_step_count == 15
+
+
+def test_stale_slip_flag_does_not_skip_subsequent_hover_and_z_clamp(tmp_path: Path) -> None:
+    # P1.4: Even if last_transport_slipped was True, a non-slip hover must complete horizontal traversal
+    env = DummyEnv()
+    env.eef_pos = np.array([0.0, 0.0, 0.05], dtype=np.float64)
+    mp = MotionPrimitives(env)
+    mp.last_transport_slipped = True
+    mp.move_above_avoiding_obstacles(np.array([0.25, -0.15]), clearance_z=0.30, gripper=-1.0)
+    assert np.allclose(env.eef_pos[:2], [0.25, -0.15], atol=0.02)
+
+    # P1.5 + P2.2: Intentional offset feedback does not blame grid coord, and anti-stuck Z stays >= 0.015m
+    env2 = DummyEnv()
+    env2.grasp_outcomes = [False, False, False, True]
+    env2.place_outcomes = [True]
+    vlm = DummyVLM(
+        ground_responses=[
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+            {"target_name": "can", "target_xy_norm": [40.0, 50.0], "goal_name": "basket", "goal_xy_norm": [75.0, 50.0], "steps": ["a", "b", "c"]},
+        ],
+        verify_grasp_responses=[
+            {"status": "MISSED_GRASP", "needs_recovery": True, "recovery_action": "OPEN_LIFT_REALIGN_RETRY", "reason": "miss 1"},
+            {"status": "MISSED_GRASP", "needs_recovery": True, "recovery_action": "OPEN_LIFT_REALIGN_RETRY", "reason": "miss 2"},
+            {"status": "MISSED_GRASP", "needs_recovery": True, "recovery_action": "OPEN_LIFT_REALIGN_RETRY", "reason": "miss 3"},
+            {"status": "GRASPED", "needs_recovery": False, "recovery_action": "NONE", "reason": "ok"},
+        ],
+    )
+    agent = ClosedLoopAgent(env2, vlm, AgentConfig(mode="closed_loop", first_grasp_offset_xy=(0.055, 0.0), max_grasp_retries=3))
+    # Force unproject to return lower Z bound 0.015m so negative Z nudge would violate clamp if unchecked
+    agent._unproject = lambda obs, xy, surface_offset_m: np.array([0.05, -0.10, 0.015], dtype=np.float64)  # type: ignore[method-assign]
+    recorded_z: List[float] = []
+    trace = _patch_fast_motion(agent, env2)
+    orig_grasp = agent.motion.approach_grasp_and_lift
+
+    def wrapped_grasp(target_xyz, offset_xy=None, clearance_z=0.30, grasp_z_offset=0.0, label_prefix="grasp"):
+        recorded_z.append(float(target_xyz[2]) + float(grasp_z_offset))
+        return orig_grasp(target_xyz, offset_xy, clearance_z, grasp_z_offset, label_prefix)
+
+    agent.motion.approach_grasp_and_lift = wrapped_grasp  # type: ignore[method-assign]
+    res = agent.run_episode(1, 0, "t5", tmp_path / "ep_z.jsonl")
+    assert res.success is True
+    assert all(z >= 0.015 - 1e-9 for z in recorded_z)
+    ground_calls = [payload for name, payload in vlm.calls if name == "ground_scene"]
+    assert "intentional XY perturbation" in ground_calls[1]["feedback"]

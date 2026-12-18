@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import os
+import random
 import re
+import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -19,14 +23,26 @@ from PIL import Image, ImageDraw
 from control.vision_estimator import draw_coordinate_grid
 
 
+def _cap_image_dim(img: Image.Image, max_dim: int) -> Image.Image:
+    if max_dim > 0 and max(img.size) > max_dim:
+        w0, h0 = img.size
+        ratio = float(max_dim) / float(max(w0, h0))
+        return img.resize((max(64, int(round(w0 * ratio))), max(64, int(round(h0 * ratio)))), Image.Resampling.BILINEAR)
+    return img
+
+
 def stitch_views(
     global_rgb: np.ndarray,
     wrist_rgb: np.ndarray,
     camera_mode: str = "both",
     with_grid: bool = False,
+    max_dim: int = 512,
 ) -> Image.Image:
     """Create a labeled dual-camera (or global-only) image for VLM visual inspection."""
-    im_g = draw_coordinate_grid(global_rgb) if with_grid else Image.fromarray(global_rgb).convert("RGB")
+    if with_grid:
+        im_g = draw_coordinate_grid(global_rgb, max_dim=max_dim)
+    else:
+        im_g = _cap_image_dim(Image.fromarray(global_rgb).convert("RGB"), max_dim=max_dim)
     if camera_mode == "global_only":
         w, h = im_g.size
         canvas = Image.new("RGB", (w, h + 28), (24, 24, 28))
@@ -78,6 +94,8 @@ class VLMConfig:
     model: str = "deepseek-flash"
     camera_mode: str = "both"  # "both" | "global_only"
     timeout_sec: int = 60
+    max_image_dim: int = 512
+    use_json_mode: bool = False
 
     @classmethod
     def from_env(cls, camera_mode: str = "both") -> "VLMConfig":
@@ -90,7 +108,18 @@ class VLMConfig:
         )
         base_url = os.environ.get("VLM_BASE_URL") or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
         model = os.environ.get("VLM_MODEL") or "deepseek-flash"
-        return cls(api_key=key, base_url=base_url.rstrip("/"), model=model, camera_mode=camera_mode)
+        json_mode = os.environ.get("VLM_JSON_MODE", "").strip().lower() in ("1", "true", "yes")
+        return cls(
+            api_key=key,
+            base_url=base_url.rstrip("/"),
+            model=model,
+            camera_mode=camera_mode,
+            use_json_mode=json_mode,
+        )
+
+
+class _PostHeaderStreamError(RuntimeError):
+    """Non-retryable transport error after response headers were already received."""
 
 
 class VLMClient:
@@ -104,6 +133,108 @@ class VLMClient:
         self.config = config
         self.call_count = 0
         self.call_stats: list[Dict[str, Any]] = []
+        self._conn: Optional[http.client.HTTPConnection] = None
+        parsed_base = urllib.parse.urlsplit(self.config.base_url)
+        self._scheme = parsed_base.scheme or "https"
+        self._host = parsed_base.hostname or ""
+        self._port = parsed_base.port or (443 if self._scheme == "https" else 80)
+        joined_path = f"{parsed_base.path.rstrip('/')}/v1/chat/completions"
+        self._path = f"{joined_path}?{parsed_base.query}" if parsed_base.query else joined_path
+        self._full_url = urllib.parse.urlunsplit((self._scheme, parsed_base.netloc, joined_path, parsed_base.query, ""))
+        self._ssl_ctx = ssl.create_default_context() if self._scheme == "https" else None
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def _should_use_proxy(self) -> bool:
+        proxies = urllib.request.getproxies()
+        if not proxies or self._scheme not in proxies:
+            return False
+        if self._host and urllib.request.proxy_bypass(self._host):
+            return False
+        return True
+
+    def _get_connection(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            if self._scheme == "https":
+                self._conn = http.client.HTTPSConnection(
+                    self._host,
+                    self._port,
+                    timeout=self.config.timeout_sec,
+                    context=self._ssl_ctx,
+                )
+            else:
+                self._conn = http.client.HTTPConnection(
+                    self._host,
+                    self._port,
+                    timeout=self.config.timeout_sec,
+                )
+        return self._conn
+
+    def _post_json(self, body_bytes: bytes) -> Tuple[int, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.config.api_key}",
+            "Connection": "keep-alive",
+        }
+        if self._should_use_proxy():
+            self.call_count += 1
+            req = urllib.request.Request(self._full_url, data=body_bytes, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=self.config.timeout_sec) as resp:
+                    return int(resp.status), resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as e:
+                return int(e.code), e.read().decode("utf-8", errors="replace")
+
+        # Attempt persistent keep-alive first; transparently reconnect ONLY when a reused idle socket broke BEFORE headers arrived.
+        reused = self._conn is not None
+        got_headers = False
+        conn = self._get_connection()
+        try:
+            self.call_count += 1
+            conn.request("POST", self._path, body=body_bytes, headers=headers)
+            resp = conn.getresponse()
+            got_headers = True
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = int(resp.status)
+            if resp.will_close:
+                self.close()
+            return status, raw
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc:
+            self.close()
+            if got_headers:
+                raise _PostHeaderStreamError(f"Connection reset after response headers: {exc}") from exc
+            if not reused:
+                raise
+            conn = self._get_connection()
+            try:
+                self.call_count += 1
+                conn.request("POST", self._path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                got_headers = True
+                raw = resp.read().decode("utf-8", errors="replace")
+                status = int(resp.status)
+                if resp.will_close:
+                    self.close()
+                return status, raw
+            except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError) as exc2:
+                self.close()
+                if got_headers:
+                    raise _PostHeaderStreamError(f"Connection reset after response headers: {exc2}") from exc2
+                raise
+            except Exception:
+                self.close()
+                raise
+        except (http.client.HTTPException, OSError) as exc:
+            self.close()
+            if got_headers:
+                raise _PostHeaderStreamError(f"HTTP error after response headers: {exc}") from exc
+            raise
 
     def reset_stats(self) -> None:
         self.call_stats.clear()
@@ -144,10 +275,9 @@ class VLMClient:
         }
 
     def _chat_json(self, system_prompt: str, user_text: str, image: Image.Image) -> Dict[str, Any]:
-        url = f"{self.config.base_url}/v1/chat/completions"
         data_url = image_to_data_url(image)
         image_kb = len(data_url.encode("ascii")) / 1024.0
-        payload = {
+        payload: Dict[str, Any] = {
             "model": self.config.model,
             "temperature": 0.1,
             "max_tokens": 4096,
@@ -163,23 +293,26 @@ class VLMClient:
                 },
             ],
         }
+        if self.config.use_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        body_bytes = json.dumps(payload).encode("utf-8")
+
         last_err: Optional[Exception] = None
         for retry_idx in range(5):
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.config.api_key}",
-                },
-                method="POST",
-            )
-            self.call_count += 1
             t_req = time.time()
             try:
-                with urllib.request.urlopen(req, timeout=self.config.timeout_sec) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
+                status, raw_body = self._post_json(body_bytes)
                 lat_s = time.time() - t_req
+                if status >= 400:
+                    err_snippet = raw_body[:400]
+                    if status in (429, 500, 502, 503, 504) and retry_idx < 4:
+                        last_err = RuntimeError(f"VLM HTTP {status}: {err_snippet}")
+                        backoff = min(15.0, 1.5 * (1.7 ** retry_idx) + random.uniform(0.15, 0.75))
+                        time.sleep(backoff)
+                        continue
+                    raise RuntimeError(f"VLM HTTP {status}: {err_snippet}")
+
+                body = json.loads(raw_body)
                 usage = body.get("usage") or {}
                 p_tok = int(usage.get("prompt_tokens", 0))
                 c_tok = int(usage.get("completion_tokens", 0))
@@ -205,17 +338,20 @@ class VLMClient:
                     "image_kb": round(image_kb, 2),
                 })
                 return parsed
-            except urllib.error.HTTPError as e:
-                err_body = e.read().decode("utf-8", errors="replace")[:400]
-                if e.code in (429, 500, 502, 503, 504) and retry_idx < 4:
-                    last_err = RuntimeError(f"VLM HTTP {e.code}: {err_body}")
-                    time.sleep(2.0 * (retry_idx + 1))
-                    continue
-                raise RuntimeError(f"VLM HTTP {e.code}: {err_body}") from e
+            except _PostHeaderStreamError:
+                raise
+            except RuntimeError as e:
+                if "VLM HTTP 4" in str(e) and "VLM HTTP 429" not in str(e):
+                    raise
+                last_err = e
+                if retry_idx < 4:
+                    backoff = min(15.0, 1.5 * (1.7 ** retry_idx) + random.uniform(0.15, 0.75))
+                    time.sleep(backoff)
             except Exception as e:
                 last_err = e
                 if retry_idx < 4:
-                    time.sleep(2.0 * (retry_idx + 1))
+                    backoff = min(15.0, 1.5 * (1.7 ** retry_idx) + random.uniform(0.15, 0.75))
+                    time.sleep(backoff)
         raise RuntimeError(f"Failed to parse VLM JSON response after retries: {last_err}")
 
     def ground_scene(
@@ -223,18 +359,31 @@ class VLMClient:
         instruction: str,
         global_rgb: np.ndarray,
         wrist_rgb: np.ndarray,
+        feedback: str = "",
     ) -> Dict[str, Any]:
         """Visually locate target object and goal container on the standalone 0..100 gridded Global View."""
         # Always send standalone Global View for coordinate reading so X=0..100 is unambiguous (never halved).
-        img = stitch_views(global_rgb, wrist_rgb, camera_mode="global_only", with_grid=True)
+        img = stitch_views(
+            global_rgb,
+            wrist_rgb,
+            camera_mode="global_only",
+            with_grid=True,
+            max_dim=self.config.max_image_dim,
+        )
         sys_prompt = (
             "You are a precise robotic vision-language planner inspecting a single tabletop camera image "
             "overlaid with a 0..100 yellow coordinate grid (X=0 left to X=100 right, Y=0 top to Y=100 bottom). "
             "Read X and Y directly from the yellow grid numbers printed along the top and left borders. "
             "Always reply with a single valid JSON object and no extra prose."
         )
+        feedback_block = (
+            f"\nPrevious attempt feedback (correct coordinates carefully): {feedback.strip()}\n"
+            if feedback and feedback.strip()
+            else ""
+        )
         user_text = (
             f'Task instruction: "{instruction}"\n'
+            f"{feedback_block}"
             "Using ONLY the gridded Global View (0..100 on X and Y axes):\n"
             "1. Locate the exact visual center of the target object to pick up.\n"
             "2. Locate the exact visual center of the goal container/basket to place it into.\n"
@@ -257,7 +406,7 @@ class VLMClient:
         wrist_rgb: np.ndarray,
     ) -> Dict[str, Any]:
         """Inspect standalone gridded Wrist View with center crosshair for fine XY visual servoing."""
-        img = draw_coordinate_grid(wrist_rgb, step=10, scale=2)
+        img = draw_coordinate_grid(wrist_rgb, step=10, scale=2, max_dim=self.config.max_image_dim)
         w, h = img.size
         draw = ImageDraw.Draw(img)
         cx, cy = w // 2, h // 2
@@ -294,42 +443,59 @@ class VLMClient:
         target_name: str,
         goal_name: str,
         attempt: int,
+        gripper_width: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Inspect latest gridded Global + Wrist views, diagnose failures, and refine 2D coordinates."""
-        img = stitch_views(global_rgb, wrist_rgb, self.config.camera_mode, with_grid=True)
+        """Inspect latest clean Global + Wrist views (no redundant grid) and diagnose action outcome."""
+        img = stitch_views(
+            global_rgb,
+            wrist_rgb,
+            self.config.camera_mode,
+            with_grid=False,
+            max_dim=self.config.max_image_dim,
+        )
         sys_prompt = (
             "You are a strict closed-loop visual inspector for a tabletop robot arm. "
-            "Examine BOTH the gridded Global View (0..100 X left->right, Y top->bottom) and the Wrist View. "
-            "If the action failed, provide refined 0..100 coordinates of the target on the Global View so the arm can recover. "
-            "Always reply with a single valid JSON object."
+            "Examine the provided camera view(s) carefully and report whether the action succeeded or needs recovery. "
+            "Always reply with a single valid JSON object and no extra prose."
         )
+        proprio_line = ""
+        if gripper_width is not None and stage == "after_grasp":
+            if gripper_width < 0.008:
+                proprio_line = (
+                    f"Robot proprioception: gripper finger opening = {gripper_width:.4f} m "
+                    "(nearly fully closed — verify closely whether fingers closed on empty air).\n"
+                )
+            else:
+                proprio_line = (
+                    f"Robot proprioception: gripper finger opening = {gripper_width:.4f} m "
+                    "(partially open — verify visually that the correct target object is held).\n"
+                )
+
         if stage == "after_grasp":
             criteria = (
                 f'We just attempted to grasp "{target_name}" and lifted the arm (attempt #{attempt}). '
                 "Check carefully: is the target object clearly lifted in the air between the gripper fingers, "
-                "or is the gripper empty / holding the wrong object while the target is still on the table? "
-                "If it missed or slipped, read the target's updated [x, y] (0..100) from the gridded Global View."
+                "or is the gripper empty / holding the wrong object while the target is still on the table?"
             )
             statuses = "GRASPED | MISSED_GRASP | WRONG_OBJECT | MISALIGNED"
         else:
             criteria = (
                 f'We just attempted to place "{target_name}" into "{goal_name}" (attempt #{attempt}). '
-                "Check carefully: is the target object now inside the goal container, or did it drop outside / remain held? "
-                "If it dropped outside, read the target's updated [x, y] (0..100) from the gridded Global View."
+                "Check carefully: is the target object now inside the goal container, or did it drop outside / remain held?"
             )
             statuses = "PLACED_SUCCESS | DROPPED_OUTSIDE | STILL_HOLDING"
 
         user_text = (
             f'Task: "{instruction}"\n'
             f"Stage: {stage}\n"
+            f"{proprio_line}"
             f"{criteria}\n"
             "Return JSON with exact keys:\n"
             "{\n"
-            '  "observation": "<concise description of global and wrist views>",\n'
+            '  "observation": "<concise description of visible camera views>",\n'
             f'  "status": "{statuses}",\n'
             '  "needs_recovery": true or false,\n'
             '  "recovery_action": "NONE | OPEN_LIFT_REALIGN_RETRY | REGRASP_AND_REPLACE",\n'
-            '  "refined_target_xy_norm": [x_0_to_100, y_0_to_100] or null,\n'
             '  "reason": "<brief justification>"\n'
             "}"
         )

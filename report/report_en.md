@@ -60,7 +60,7 @@ flowchart LR
 
 To estimate 3D grasp and placement coordinates without simulator ground truth (`control/vision_estimator.py`, `control/vlm_client.py`), perception proceeds in two stages:
 
-1. **Standalone Gridded Global Grounding**: The third-person global RGB image (`agentview`) is upscaled $2\times$ and overlaid with a 0–100 normalized yellow coordinate grid (10% grid lines, 20% border labels). `ground_scene()` always submits the standalone global image rather than a side-by-side composite, preventing horizontal coordinate halving artifacts common in stitched dual-view prompts. The VLM emits structured JSON containing target and container descriptions, normalized centers $(x_{\text{norm}}, y_{\text{norm}})$, and a multi-step plan ($\ge 3$ steps).
+1. **Standalone Gridded Global Grounding**: The third-person global RGB image (`agentview`) is scaled up to a `512px` maximum edge cap and overlaid with a 0–100 normalized yellow coordinate grid (10% grid lines, 20% border labels). `ground_scene()` always submits the standalone global image rather than a side-by-side composite, preventing horizontal coordinate halving artifacts common in stitched dual-view prompts. The VLM emits structured JSON containing target and container descriptions, normalized centers $(x_{\text{norm}}, y_{\text{norm}})$, and a multi-step plan ($\ge 3$ steps).
 2. **Pinhole Camera Unprojection**: Normalized image coordinates map to upright depth-map pixel $(u, v)$. A $5\times 5$ median filter over valid depths ($0.1\,\text{m} < d < 5.0\,\text{m}$) yields robust surface depth $z_m$. Adding a surface-to-centroid ray offset $\delta_s$ (default $0.025\,\text{m}$) gives $z_{\text{eff}} = z_m + \delta_s$, which unprojects to world coordinates via camera intrinsics $K \in \mathbb{R}^{3\times 3}$ and extrinsics $T_{w,c} \in \mathrm{SE}(3)$:
 
 $$
@@ -73,13 +73,13 @@ The resulting height $z_w$ is clamped to $[0.015, 0.25]\,\text{m}$ to guard agai
 ### 2.3 Low-Level `OSC_POSE` Motion Primitives
 
 `control/motion_primitives.py` wraps `TabletopEnv.step_osc(dpos, gripper)` into reusable manipulation primitives:
-- **Proportional End-Effector Servoing (`move_to`)**: Computes Cartesian error $\mathbf{e} = \mathbf{p}_{\text{target}} - \mathbf{p}_{\text{eef}}$ and commands $\Delta\mathbf{p} = \mathrm{clip}(k_p \mathbf{e}, -1, 1)$ ($k_p = 6.0$) until convergence or step budget expiration.
+- **Proportional End-Effector Servoing (`move_to`)**: Computes Cartesian error $\mathbf{e} = \mathbf{p}_{\text{target}} - \mathbf{p}_{\text{eef}}$ and commands $\Delta\mathbf{p} = \mathrm{clip}(k_p \mathbf{e}, -1, 1)$ ($k_p = 6.0$) until convergence, stall early-exit ($< 2\,\text{mm}$ displacement over 10 consecutive steps), or step budget expiration.
 - **Obstacle-Clearing Traversal (`move_above_avoiding_obstacles`)**: Vertical ascent to safe clearance height $z_{\text{clear}} \ge 0.30\,\text{m}$ precedes every horizontal transfer, keeping the end-effector and held object clear of tabletop distractors and basket walls.
 - **Pick, Place, and Reset Primitives**: `approach_grasp_and_lift` executes open $\to$ hover $\to$ descend $\to$ close $\to$ inspection lift; `transport_and_place` carries the object at clearance height, descends above the goal container, releases, and retreats; `release_and_reset_pose` opens the gripper and retracts cleanly without descending below the current height.
 
 ### 2.4 Dual-Stage Visual Verification and Recovery State Machine
 
-In `closed_loop` mode, `ClosedLoopAgent` (`control/closed_loop_agent.py`) invokes `verify_state()` on side-by-side gridded Global + Wrist views after both grasping (`after_grasp`) and placement (`after_place`):
+In `closed_loop` mode, `ClosedLoopAgent` (`control/closed_loop_agent.py`) invokes `verify_state()` on clean, ungridded side-by-side Global + Wrist views after both grasping (`after_grasp`) and placement (`after_place`):
 
 | Stage | VLM Verdict | Semantics | Recovery Policy |
 |---|---|---|---|
@@ -90,6 +90,8 @@ In `closed_loop` mode, `ClosedLoopAgent` (`control/closed_loop_agent.py`) invoke
 | `after_place` | `DROPPED_OUTSIDE` | Object landed on table outside container | `release_and_reset_pose()` $\to$ standalone global `ground_scene()` re-localization $\to$ start next grasp-and-place cycle |
 
 **Optional Eye-in-Hand Visual Servoing (`--wrist-servo`)**: Prior to descending, the robot hovers at $z = 0.24\,\text{m}$ above the estimated target and submits a crosshair-overlaid wrist image to `wrist_align()`. Detected pixel offsets $(u_w, v_w)$ refine target XY via configurable, validated backend calibration (`scale_m=0.16`, `max_delta_m=0.045`, LIBERO axis map `(-1.0, -1.0)`).
+
+**Failure-Memory Feedback, Anti-Stuck Exploration, and Proprioceptive Slip Awareness**: Each recovery call to `ground_scene()` receives concise prior failure feedback so the VLM adjusts systematic localization offsets. If re-grounding repeats within $1.5\,\text{cm}$ of a previously failed grasp target in the same cycle, bounded XY/Z exploration breaks repeated edge misses. In addition, legitimate robot proprioception (`gripper_width`) informs `verify_state()` of nearly closed fingers and aborts mid-carry transport early if an object slips out mid-air.
 
 **Anti-Infinite-Loop Guarantees**: Hard caps enforce `max_grasp_retries=3`, `max_place_retries=1`, and `max_total_steps=12`, ensuring deterministic termination with explicit failure attribution.
 

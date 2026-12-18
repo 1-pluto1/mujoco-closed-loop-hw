@@ -269,6 +269,8 @@ class LiberoTabletopEnv(TabletopEnv):
         self._base_mass: Optional[np.ndarray] = None
         self._base_inertia: Optional[np.ndarray] = None
         self._perturbed_model_id: Optional[int] = None
+        self._cached_K: Optional[np.ndarray] = None
+        self._cached_T_w_c: Optional[np.ndarray] = None
 
     def _private_object_z(self) -> Dict[str, float]:
         """Private evaluator helper only (never exposed to the policy)."""
@@ -463,17 +465,39 @@ class LiberoTabletopEnv(TabletopEnv):
 
         sim.forward()
 
-    def _wrap_obs(self, raw_obs: dict) -> Observation:
+    def _refresh_camera_calibration(self) -> Tuple[np.ndarray, np.ndarray]:
         sim = self._env.env.sim
         h = w = self.config.camera_size
-        # MuJoCo OpenGL row 0 is at the bottom; vertical flip [::-1, :] matches robosuite K & T_w_c exactly.
-        global_rgb = np.ascontiguousarray(raw_obs["agentview_image"][::-1, :])
-        wrist_rgb = np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"][::-1, :])
-        depth_raw = self._get_real_depth(sim, raw_obs["agentview_depth"])[:, :, 0]
-        global_depth_m = np.ascontiguousarray(depth_raw[::-1, :], dtype=np.float32)
+        self._cached_K = np.array(self._get_K(sim, "agentview", h, w), dtype=np.float64)
+        self._cached_T_w_c = np.array(self._get_T(sim, "agentview"), dtype=np.float64)
+        return self._cached_K, self._cached_T_w_c
 
-        K = np.array(self._get_K(sim, "agentview", h, w), dtype=np.float64)
-        T_w_c = np.array(self._get_T(sim, "agentview"), dtype=np.float64)
+    def _wrap_obs(
+        self,
+        raw_obs: dict,
+        include_rgb: bool = True,
+        include_depth: bool = True,
+    ) -> Observation:
+        sim = self._env.env.sim
+        if self._cached_K is None or self._cached_T_w_c is None:
+            K, T_w_c = self._refresh_camera_calibration()
+        else:
+            K, T_w_c = self._cached_K, self._cached_T_w_c
+
+        if include_rgb:
+            # MuJoCo OpenGL row 0 is at the bottom; vertical flip [::-1, :] matches robosuite K & T_w_c exactly.
+            global_rgb = np.ascontiguousarray(raw_obs["agentview_image"][::-1, :])
+            wrist_rgb = np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"][::-1, :])
+        else:
+            global_rgb = np.empty((0, 0, 3), dtype=np.uint8)
+            wrist_rgb = np.empty((0, 0, 3), dtype=np.uint8)
+
+        if include_depth:
+            depth_raw = self._get_real_depth(sim, raw_obs["agentview_depth"])[:, :, 0]
+            global_depth_m = np.ascontiguousarray(depth_raw[::-1, :], dtype=np.float32)
+        else:
+            global_depth_m = np.empty((0, 0), dtype=np.float32)
+
         eef_pos = np.array(raw_obs["robot0_eef_pos"], dtype=np.float64)
         gq = np.array(raw_obs["robot0_gripper_qpos"], dtype=np.float64)
         gripper_width = float(np.sum(np.abs(gq)))
@@ -482,8 +506,8 @@ class LiberoTabletopEnv(TabletopEnv):
             global_rgb=global_rgb,
             global_depth_m=global_depth_m,
             wrist_rgb=wrist_rgb,
-            global_intrinsic=K,
-            global_extrinsic=T_w_c,
+            global_intrinsic=K.copy(),
+            global_extrinsic=T_w_c.copy(),
             eef_pos=eef_pos,
             gripper_width=gripper_width,
             instruction=self.instruction,
@@ -508,10 +532,11 @@ class LiberoTabletopEnv(TabletopEnv):
                 break
 
         self._last_raw_obs = raw_obs
+        self._refresh_camera_calibration()
         self._initial_obj_z = self._private_object_z()
         self._validate_scene_object_count()
         self._record_private_layout_summary(shuffled=shuffled)
-        obs = self._wrap_obs(raw_obs)
+        obs = self._wrap_obs(raw_obs, include_rgb=True, include_depth=True)
         if self.config.record_video:
             self.recorded_frames.append((obs.global_rgb.copy(), obs.wrist_rgb.copy(), "reset", self._current_subtitle))
         return obs
@@ -519,7 +544,7 @@ class LiberoTabletopEnv(TabletopEnv):
     def get_observation(self) -> Observation:
         if self._last_raw_obs is None:
             return self.reset(0)
-        return self._wrap_obs(self._last_raw_obs)
+        return self._wrap_obs(self._last_raw_obs, include_rgb=True, include_depth=True)
 
     def step_osc(self, dpos: np.ndarray, gripper: float, label: str = "") -> Observation:
         if self._done:
@@ -531,8 +556,10 @@ class LiberoTabletopEnv(TabletopEnv):
         self.env_step_count += 1
         self._done = bool(done)
         self._last_raw_obs = raw_obs
-        obs = self._wrap_obs(raw_obs)
-        if self.config.record_video:
+        # Defer expensive depth map & unnecessary RGB flips until get_observation() is called.
+        need_rgb = bool(self.config.record_video)
+        obs = self._wrap_obs(raw_obs, include_rgb=need_rgb, include_depth=False)
+        if need_rgb:
             self.recorded_frames.append((obs.global_rgb.copy(), obs.wrist_rgb.copy(), label, self._current_subtitle))
         return obs
 

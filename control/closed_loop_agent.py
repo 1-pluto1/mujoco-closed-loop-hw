@@ -42,6 +42,9 @@ class AgentConfig:
     wrist_servo_max_delta_m: float = 0.045
     wrist_servo_axis_map: tuple[float, float] = (-1.0, -1.0)
     wrist_servo_calibrated_backends: tuple[str, ...] = ("libero",)
+    # Closed-loop robustness enhancements (zero privileged state; purely proprioception & retry memory)
+    enable_slip_detection: bool = True
+    enable_anti_stuck_exploration: bool = True
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.grasp_noise_std_m) or self.grasp_noise_std_m < 0.0:
@@ -445,6 +448,16 @@ class ClosedLoopAgent:
             max_grasp_attempts = 1 if self.config.mode == "open_loop" else (1 + self.config.max_grasp_retries)
             grasp_confirmed = False
             had_grasp_recovery = False
+            failed_grasp_xys: List[np.ndarray] = []
+            last_target_xy_norm = list(target_xy_norm)
+            anti_stuck_step = 0
+            anti_stuck_offsets = (
+                (0.012, 0.0, -0.008),
+                (-0.012, 0.0, -0.008),
+                (0.0, 0.012, 0.006),
+                (0.0, -0.012, 0.006),
+            )
+            grasp_z_nudge = 0.0
 
             for attempt in range(1, max_grasp_attempts + 1):
                 if steps >= self.config.max_total_steps:
@@ -511,7 +524,7 @@ class ClosedLoopAgent:
                     target_xyz=target_xyz,
                     offset_xy=offset_xy,
                     clearance_z=0.30,
-                    grasp_z_offset=0.0,
+                    grasp_z_offset=grasp_z_nudge,
                     label_prefix=f"grasp_c{place_cycle}_a{attempt}",
                 )
                 sim_lifted, _ = self.env.check_stage()
@@ -544,6 +557,7 @@ class ClosedLoopAgent:
                     target_name=target_name,
                     goal_name=goal_name,
                     attempt=attempt,
+                    gripper_width=obs.gripper_width,
                 )
                 status_str = str(verdict.get("status", "")).upper()
                 needs_rec = bool(verdict.get("needs_recovery")) or status_str != "GRASPED"
@@ -553,6 +567,7 @@ class ClosedLoopAgent:
                     "attempt": attempt,
                     "est_target_xyz": [round(float(v), 4) for v in target_xyz],
                     "offset_xy": offset_xy.tolist(),
+                    "gripper_width": round(float(obs.gripper_width), 4),
                     "sim_lifted": sim_lifted,
                     "vlm_verdict": verdict,
                     "needs_recovery": needs_rec,
@@ -574,21 +589,53 @@ class ClosedLoopAgent:
                     failure_reason = "MAX_STEPS_EXCEEDED"
                     break
 
+                # Record failed target coordinates for anti-stuck detection (skip intentionally offset attempt #1)
+                was_intentional_offset = bool(place_cycle == 1 and attempt == 1 and has_intentional_first_offset)
+                if not was_intentional_offset:
+                    failed_grasp_xys.append(target_xyz[:2].copy())
+
                 # Trigger explicit visual grasp recovery
                 recovery_triggers += 1
                 had_grasp_recovery = True
                 rec_act = str(verdict.get("recovery_action") or "OPEN_LIFT_REALIGN_RETRY")
+                vlm_reason = str(verdict.get("reason") or "")
                 self.env.set_video_subtitle(
                     f"[RECOVERY] VLM detected {status_str} -> Resetting arm & re-grounding {target_name}"
                 )
                 steps += 1
                 obs = self.motion.release_and_reset_pose(clearance_z=0.30)
 
-                # Re-ground on standalone gridded Global View after resetting arm so X=0..100 is never halved
-                reground = self.vlm.ground_scene(obs.instruction, obs.global_rgb, obs.wrist_rgb)
+                # Re-ground on standalone gridded Global View with accurate failure-memory feedback
+                if was_intentional_offset:
+                    fb_msg = (
+                        f"Attempt #{attempt} missed due to an intentional XY perturbation offset ({status_str}); "
+                        "re-verify the exact visual center of the target object on the current table."
+                    )
+                else:
+                    fb_msg = (
+                        f"Attempt #{attempt} resulted in {status_str} near grid "
+                        f"[{last_target_xy_norm[0]:.1f}, {last_target_xy_norm[1]:.1f}]"
+                        + (f" ({vlm_reason[:120]})" if vlm_reason else "")
+                    )
+                reground = self.vlm.ground_scene(obs.instruction, obs.global_rgb, obs.wrist_rgb, feedback=fb_msg)
                 refined_xy = self._parse_xy_norm(reground.get("target_xy_norm"))
                 if refined_xy is not None:
+                    last_target_xy_norm = list(refined_xy)
                     target_xyz = self._unproject(obs, refined_xy, surface_offset_m=self.config.surface_depth_offset_m)
+
+                # Anti-stuck exploration: if re-grounding repeats a previously failed point, apply bounded exploration nudge
+                anti_stuck_applied = None
+                grasp_z_nudge = 0.0
+                if self.config.enable_anti_stuck_exploration and failed_grasp_xys:
+                    if any(float(np.linalg.norm(target_xyz[:2] - prev_xy)) < 0.015 for prev_xy in failed_grasp_xys):
+                        dx_e, dy_e, dz_e = anti_stuck_offsets[anti_stuck_step % len(anti_stuck_offsets)]
+                        anti_stuck_step += 1
+                        target_xyz[0] = float(np.clip(target_xyz[0] + dx_e, -0.45, 0.45))
+                        target_xyz[1] = float(np.clip(target_xyz[1] + dy_e, -0.45, 0.45))
+                        clamped_z = float(np.clip(target_xyz[2] + dz_e, 0.015, 0.25))
+                        grasp_z_nudge = clamped_z - float(target_xyz[2])
+                        anti_stuck_applied = [round(dx_e, 4), round(dy_e, 4), round(grasp_z_nudge, 4)]
+
                 events.append({
                     "step": steps,
                     "stage": "recovery_action",
@@ -596,7 +643,9 @@ class ClosedLoopAgent:
                     "attempt": attempt,
                     "phase": "grasp_recovery",
                     "action": rec_act,
+                    "feedback": fb_msg,
                     "refined_target_xy_norm": refined_xy,
+                    "anti_stuck_exploration": anti_stuck_applied,
                     "updated_est_target_xyz": [round(float(v), 4) for v in target_xyz],
                 })
 
@@ -613,12 +662,23 @@ class ClosedLoopAgent:
                 self.env.set_video_subtitle(f"[OPEN-LOOP] Transporting & releasing into est {goal_name}")
             else:
                 self.env.set_video_subtitle(f"[PLACE] Carrying {target_name} over obstacles to {goal_name}")
+            slip_thresh = (
+                0.006
+                if (self.config.mode == "closed_loop" and self.config.enable_slip_detection and obs.gripper_width > 0.015)
+                else 0.0
+            )
             obs = self.motion.transport_and_place(
                 goal_xyz=goal_xyz,
                 clearance_z=0.32,
                 release_z_offset=0.11,
                 label_prefix=f"place_c{place_cycle}",
+                slip_min_width=slip_thresh,
             )
+            slipped_mid_carry = bool(getattr(self.motion, "last_transport_slipped", False))
+            if slipped_mid_carry:
+                self.env.set_video_subtitle(
+                    f"[RECOVERY] Proprioception detected slip during carry -> inspecting scene"
+                )
             if save_keyframes_dir is not None:
                 save_keyframes_dir.mkdir(parents=True, exist_ok=True)
                 stitch_views(obs.global_rgb, obs.wrist_rgb, self.vlm.config.camera_mode, with_grid=True).save(
@@ -636,6 +696,7 @@ class ClosedLoopAgent:
                 target_name=target_name,
                 goal_name=goal_name,
                 attempt=place_cycle,
+                gripper_width=obs.gripper_width,
             )
             p_status = str(place_verdict.get("status", "")).upper()
             p_needs_rec = bool(place_verdict.get("needs_recovery")) or p_status != "PLACED_SUCCESS"
@@ -643,6 +704,7 @@ class ClosedLoopAgent:
                 "step": steps,
                 "stage": "verify_place",
                 "cycle": place_cycle,
+                "slipped_during_carry": slipped_mid_carry,
                 "vlm_verdict": place_verdict,
                 "needs_recovery": p_needs_rec,
             })
@@ -672,7 +734,12 @@ class ClosedLoopAgent:
                 self.env.set_video_subtitle(
                     f"[RECOVERY] VLM detected STILL_HOLDING -> Re-grounding {goal_name} & lower release retry"
                 )
-                reground = self.vlm.ground_scene(obs.instruction, obs.global_rgb, obs.wrist_rgb)
+                reground = self.vlm.ground_scene(
+                    obs.instruction,
+                    obs.global_rgb,
+                    obs.wrist_rgb,
+                    feedback=f"Placement cycle #{place_cycle} reported STILL_HOLDING; verify exact basket center.",
+                )
                 refined_goal_xy = self._parse_xy_norm(reground.get("goal_xy_norm"))
                 if refined_goal_xy is not None:
                     goal_xyz = self._unproject(obs, refined_goal_xy, surface_offset_m=0.04)
@@ -691,12 +758,18 @@ class ClosedLoopAgent:
                 self.env.set_video_subtitle(
                     f"[PLACE] Recovery retry: lowering & opening gripper longer in {goal_name}"
                 )
+                retry_slip_thresh = (
+                    0.006
+                    if (self.config.enable_slip_detection and obs.gripper_width > 0.015)
+                    else 0.0
+                )
                 obs = self.motion.transport_and_place(
                     goal_xyz=goal_xyz,
                     clearance_z=0.32,
                     release_z_offset=0.075,
                     release_hold_steps=28,
                     label_prefix=f"place_rec_c{place_cycle}",
+                    slip_min_width=retry_slip_thresh,
                 )
                 place_retry_verdict = self.vlm.verify_state(
                     instruction=obs.instruction,
@@ -736,10 +809,16 @@ class ClosedLoopAgent:
                 )
                 steps += 1
                 obs = self.motion.release_and_reset_pose(clearance_z=0.30)
-                reground_fb = self.vlm.ground_scene(obs.instruction, obs.global_rgb, obs.wrist_rgb)
+                reground_fb = self.vlm.ground_scene(
+                    obs.instruction,
+                    obs.global_rgb,
+                    obs.wrist_rgb,
+                    feedback=f"Placement retry failed ({pr_status}); locate both target object and basket cleanly.",
+                )
                 refined_target_xy = self._parse_xy_norm(reground_fb.get("target_xy_norm"))
                 refined_goal_xy2 = self._parse_xy_norm(reground_fb.get("goal_xy_norm"))
                 if refined_target_xy is not None:
+                    target_xy_norm = list(refined_target_xy)
                     target_xyz = self._unproject(obs, refined_target_xy, surface_offset_m=self.config.surface_depth_offset_m)
                 if refined_goal_xy2 is not None:
                     goal_xyz = self._unproject(obs, refined_goal_xy2, surface_offset_m=0.04)
@@ -761,10 +840,16 @@ class ClosedLoopAgent:
                 )
                 steps += 1
                 obs = self.motion.release_and_reset_pose(clearance_z=0.30)
-                reground = self.vlm.ground_scene(obs.instruction, obs.global_rgb, obs.wrist_rgb)
+                reground = self.vlm.ground_scene(
+                    obs.instruction,
+                    obs.global_rgb,
+                    obs.wrist_rgb,
+                    feedback=f"Target dropped outside basket ({p_status}); locate its new resting position on the table.",
+                )
                 refined_target_xy = self._parse_xy_norm(reground.get("target_xy_norm"))
                 refined_goal_xy = self._parse_xy_norm(reground.get("goal_xy_norm"))
                 if refined_target_xy is not None:
+                    target_xy_norm = list(refined_target_xy)
                     target_xyz = self._unproject(obs, refined_target_xy, surface_offset_m=self.config.surface_depth_offset_m)
                 if refined_goal_xy is not None:
                     goal_xyz = self._unproject(obs, refined_goal_xy, surface_offset_m=0.04)

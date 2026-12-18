@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import List, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from eval.run_15_episodes import is_experiment_complete
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=None,
         help="Optional group filter, e.g. --groups G1 G3 or --groups G3_closed_loop_global_only",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip completed groups and forward --resume to partially completed groups",
     )
     return parser
 
@@ -139,7 +148,39 @@ def build_group_command(args: argparse.Namespace, group: AblationGroup, exp_id: 
         cmd.append("--wrist-servo")
     if args.record_first_n > 0:
         cmd.extend(["--record-first-n", str(args.record_first_n)])
+    if getattr(args, "resume", False):
+        cmd.append("--resume")
     return cmd
+
+
+def _expected_group_meta(args: argparse.Namespace, group: AblationGroup) -> dict:
+    return {
+        "backend": args.backend,
+        "suite": args.suite,
+        "task_id": int(args.task_id),
+        "robotwin_task": args.robotwin_task,
+        "mode": group.mode,
+        "camera_mode": group.camera_mode,
+        "wrist_servo": bool(group.wrist_servo),
+        "friction_scale": float(group.friction_scale),
+        "mass_scale": float(group.mass_scale),
+        "shuffle_objects": bool(args.shuffle_objects),
+        "grasp_noise_std": float(args.grasp_noise_std),
+        "first_grasp_offset": [float(args.offset_x), 0.0],
+        "max_retries": 3,
+        "max_steps": 12,
+        "camera_size": int(args.camera_size),
+    }
+
+
+def _group_already_complete(exp_dir: Path, args: argparse.Namespace, group: AblationGroup) -> bool:
+    expected_keys = {(idx, idx - 1) for idx in range(1, int(args.episodes) + 1)}
+    return is_experiment_complete(
+        exp_dir / "summary.json",
+        expected_meta=_expected_group_meta(args, group),
+        expected_keys=expected_keys,
+        repo_root=REPO_ROOT,
+    )
 
 
 def format_comparison_markdown(
@@ -164,9 +205,12 @@ def format_comparison_markdown(
     ]
     for group, s in rows:
         mode_disp = f"{group.mode}+servo" if group.wrist_servo else group.mode
+        n_valid = s.get("num_valid_episodes", s["num_episodes"])
+        n_err = s.get("num_error_episodes", 0)
+        ep_disp = f"{n_valid}/{s['num_episodes']} ({n_err} err)" if n_err > 0 else f"{s['num_episodes']}"
         lines.append(
             f"| {group.label} | `{mode_disp}` | `{group.camera_mode}` | {group.friction_scale:.2f} | "
-            f"{group.mass_scale:.2f} | {'Y' if args.shuffle_objects else 'N'} | {s['num_episodes']} | "
+            f"{group.mass_scale:.2f} | {'Y' if args.shuffle_objects else 'N'} | {ep_disp} | "
             f"{s['success_rate']*100:.1f}% | {s['avg_stage_score']:.2f} | "
             f"{s['avg_steps']:.2f} / {s.get('avg_sim_steps', 0.0):.0f} | "
             f"{s['recovery_success_rate']*100:.1f}% | {s.get('avg_duration_sec', 0.0):.1f}s | "
@@ -183,19 +227,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     rows: List[tuple[AblationGroup, dict]] = []
     for group in groups:
         exp_id = f"ablation_{args.backend}_{task_tag}_{group.label}"
-        cmd = build_group_command(args, group, exp_id)
-        subprocess.run(cmd, cwd=str(REPO_ROOT), check=True)
+        exp_dir = REPO_ROOT / "logs" / exp_id
+        if getattr(args, "resume", False) and _group_already_complete(exp_dir, args, group):
+            print(f"[ablation] Skipping completed group -> {exp_id}")
+        else:
+            cmd = build_group_command(args, group, exp_id)
+            subprocess.run(cmd, cwd=str(REPO_ROOT), check=True)
         subprocess.run(
             [
                 sys.executable,
                 str(REPO_ROOT / "eval" / "extract_failure_cases.py"),
                 "--exp-dir",
-                str(REPO_ROOT / "logs" / exp_id),
+                str(exp_dir),
             ],
             cwd=str(REPO_ROOT),
             check=True,
         )
-        s = json.loads((REPO_ROOT / "logs" / exp_id / "summary.json").read_text(encoding="utf-8"))["summary"]
+        s = json.loads((exp_dir / "summary.json").read_text(encoding="utf-8"))["summary"]
         rows.append((group, s))
 
     out_md = REPO_ROOT / "logs" / f"ablation_{args.backend}_{task_tag}_comparison.md"
