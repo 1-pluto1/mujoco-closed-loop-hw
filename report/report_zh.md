@@ -151,7 +151,7 @@ $$
 
 ## 5. 典型恢复与失败案例分析
 
-本节全部轨迹与关键帧均由 `eval/extract_failure_cases.py` 从各组 `.jsonl` 原始事件日志与 `keyframes/` 截图提取，严格一一对应。演示视频 [`videos/demo_final_2_3min.mp4`](../videos/demo_final_2_3min.mp4)（`150.05 s`，`1280×720 H.264`，采用单层帧精确外置字幕与无遮挡双视角裁切）完整收录了下列代表性恢复片段。
+本节全部轨迹与关键帧均由 `eval/extract_failure_cases.py` 从各组 `.jsonl` 原始事件日志与 `keyframes/` 截图提取，严格一一对应。演示视频 [`videos/demo.mp4`](../videos/demo.mp4)（`150.05 s`，`1280×720 H.264`，采用单层帧精确外置字幕与无遮挡双视角裁切）完整收录了下列代表性恢复片段。
 
 ### 5.1 典型自主恢复成功案例
 

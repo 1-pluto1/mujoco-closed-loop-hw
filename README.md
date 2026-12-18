@@ -8,6 +8,32 @@ A lightweight, pure-Python closed-loop tabletop manipulation system built on **L
 
 ---
 
+## Quick Navigation (Paper / PPT / Pre / Code)
+
+Everything needed to understand the system, write the paper, build presentation slides, or deliver the oral presentation is self-contained in this repository:
+
+| Resource | Purpose |
+|---|---|
+| **[`videos/demo.mp4`](videos/demo.mp4)** | **Final 2.5-min annotated H.264 demo video (`150.05 s`)**: open-loop failure vs. missed-grasp recovery, milk-carton wrong-object recovery, wrist visual servo, and `0.35x` friction / `2.0x` mass slip recovery |
+| **[`docs/README.md`](docs/README.md)** | **Central Documentation Hub**: reading map by goal (Paper / PPT / Pre / Code) |
+| **[`docs/system_walkthrough.md`](docs/system_walkthrough.md)** | **End-to-End Architecture & Code Map**: sequence diagram, module guide, plain-language concept explanations, metric formulas, and Fast-RUA / PEAR comparison |
+| **[`docs/demo_storyboard_and_pre_guide.md`](docs/demo_storyboard_and_pre_guide.md)** | **Demo Failure Analysis & Pre Guide**: chapter-by-chapter timestamps, every failure & recovery breakdown, 10-slide PPT outline, Pre script, and 8 Q&A answers |
+| **[`docs/paper_and_ppt_assets.md`](docs/paper_and_ppt_assets.md)** | **Ready-to-Use Tables & Figure Gallery**: 5-group benchmark & latency/token tables, 15×5 episode matrix, curated keyframes with bilingual captions, and academic wording pitfalls |
+| **[`report/report_en.md`](report/report_en.md)** / **[`report/report_zh.md`](report/report_zh.md)** | **Completed Bilingual Technical Reports** (English & Simplified Chinese, populated with verified A40 results) |
+| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **Verified 5-Group × 15-Episode A40 Benchmark Table** (backed by 75 raw `.jsonl` traces & dual-view keyframes) |
+
+### Verified 5-Group Benchmark Snapshot (`libero_object` Task 5, 15 Shuffled Eps / Group, `+55 mm` 1st-Grasp X Offset)
+
+| Group | Mode | Camera | Friction / Mass | Success | Avg Score | Avg Steps (HL / Sim) | Recovery Rate | Avg Time |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **`G1_closed_loop_dual_cam`** | `closed_loop` | `both` | `1.00 / 1.00` | **100.0%** (15/15) | **100.00** | `4.33 / 464` | **83.3%** (`15/18`) | `53.1s` |
+| **`G2_open_loop_no_recovery`** | `open_loop` | `both` | `1.00 / 1.00` | **0.0%** (0/15) | **3.33** | `2.00 / 353` | `N/A` (`0/0`) | `19.5s` |
+| **`G3_closed_loop_global_only`** | `closed_loop` | `global_only` | `1.00 / 1.00` | **86.7%** (13/15) | **90.00** | `5.13 / 558` | `58.3%` (`14/24`) | `44.5s` |
+| **`G4_closed_loop_physics_stress`** | `closed_loop` | `both` | `0.35 / 2.00` | **93.3%** (14/15) | **93.33** | `4.47 / 482` | `68.4%` (`13/19`) | `50.2s` |
+| **`G5_closed_loop_wrist_servo`** | `closed_loop+servo` | `both` | `1.00 / 1.00` | **93.3%** (14/15) | **93.33** | `4.33 / 487` | `72.2%` (`13/18`) | `47.9s` |
+
+---
+
 ## Key Features
 
 - **Zero-Privilege Pure RGB-D Perception**: The policy receives only third-person RGB-D imagery, wrist-mounted RGB imagery, pinhole camera calibration (`K`, `T_w_c`), and robot end-effector proprioception. No simulator ground-truth object poses, segmentation masks, or oracle predicates are exposed.
@@ -56,16 +82,21 @@ flowchart LR
 │   └── build_demo_video.py      # 2-3 min annotated H.264 (yuv420p) demo compiler
 ├── scripts/                     # One-click setup, test, smoke & full reproduction scripts
 │   ├── setup_env.sh             # Virtualenv setup, pinned LIBERO install & self-check
-│   ├── run_tests.sh             # Offline CPU pytest suite (38 unit tests)
+│   ├── run_tests.sh             # Offline CPU pytest suite (40 unit tests)
 │   ├── run_smoke.sh             # 1-episode missed-grasp recovery verification & recording
 │   └── run_all.sh               # End-to-end G1-G4/G5 evaluation + 2-3 min demo video build
+├── docs/                        # Complete self-service guides (architecture, storyboard, PPT/Pre, assets)
+│   ├── README.md                # Documentation reading map
+│   ├── system_walkthrough.md    # End-to-end architecture, code map, concepts & Fast-RUA/PEAR comparison
+│   ├── demo_storyboard_and_pre_guide.md # Video chapter failure analyses, 10-slide PPT & Pre Q&A guide
+│   └── paper_and_ppt_assets.md  # Quantitative tables, 15x5 matrix, keyframe gallery & wording checklist
 ├── report/                      # Formal bilingual technical reports (English & Chinese)
-│   ├── README.md                # Report structure & result synchronization guide
+│   ├── README.md                # Report provenance & PDF export reference
 │   ├── report_en.md             # Formal English technical report
 │   └── report_zh.md             # Formal Simplified Chinese technical report
 ├── tests/                       # Offline CPU unit test suite (no MuJoCo rollout required)
 ├── logs/                        # Raw JSONL logs, summaries, case analyses & keyframes
-├── videos/                      # Recorded MP4 episodes & compiled demo videos (gitignored)
+├── videos/                      # Final demo video (`demo.mp4` tracked; raw episode clips gitignored)
 ├── requirements.txt             # Python runtime, LIBERO & test dependencies
 ├── .env.example                 # Environment variable configuration template
 ├── README.md                    # Project documentation (English)
@@ -149,15 +180,17 @@ MUJOCO_GL=egl python3 eval/run_ablation.py \
 python3 eval/extract_failure_cases.py --exp-dir logs/<experiment_id>
 
 # Compile a strict 2-3 minute annotated H.264 (yuv420p) demo video
-python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo_final_2_3min.mp4
+python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo.mp4
 ```
 
 > **Backend Note**: All primary experiments and tests target **LIBERO (MuJoCo)**. `env/robotwin_env.py` is provided as an optional adapter for RoboTwin 2.0 on GPU hosts with `ROBOTWIN_ROOT` configured.
 
 ---
 
-## Technical Reports
+## Technical Reports & Documentation
 
-Formal bilingual technical report drafts are maintained under [`report/`](report/README.md):
-- **English**: [`report/report_en.md`](report/report_en.md)
-- **简体中文**: [`report/report_zh.md`](report/report_zh.md)
+- **Documentation Hub (Architecture / Storyboard / PPT & Pre Assets)**: [`docs/README.md`](docs/README.md)
+- **Final Annotated Demo Video (`150.05 s`)**: [`videos/demo.mp4`](videos/demo.mp4)
+- **Formal Bilingual Reports** ([`report/README.md`](report/README.md)):
+  - **English**: [`report/report_en.md`](report/report_en.md)
+  - **简体中文**: [`report/report_zh.md`](report/report_zh.md)

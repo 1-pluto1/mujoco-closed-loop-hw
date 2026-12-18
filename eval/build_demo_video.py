@@ -585,7 +585,7 @@ def auto_discover_clips(videos_dir: Path, logs_root: Path) -> List[ClipEntry]:
     """Select diverse, recovery-rich clips from videos/ and pair them with logs/."""
     candidates: List[ClipEntry] = []
     for mp4 in sorted(videos_dir.glob("*.mp4")):
-        if mp4.name.startswith("demo_compiled"):
+        if mp4.name in ("demo.mp4",) or mp4.name.startswith("demo_compiled"):
             continue
         log_p, sum_p, meta = match_video_to_logs(mp4, logs_root)
         events = parse_episode_events(log_p)

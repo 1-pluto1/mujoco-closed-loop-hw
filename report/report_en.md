@@ -148,7 +148,7 @@ All quantitative results below were collected from commit `bd42397` (pinned LIBE
 
 ## 5. Case Studies: Recovery and Failure Analysis
 
-All timelines and keyframe links below were extracted verbatim from raw `.jsonl` logs and `keyframes/` via `eval/extract_failure_cases.py`. Representative recovery clips are compiled into the 2.5-minute annotated demo video [`videos/demo_final_2_3min.mp4`](../videos/demo_final_2_3min.mp4) (`150.05 s`, `1280×720 H.264`, cropped single-layer subtitles synchronized frame-by-frame to physical action phases).
+All timelines and keyframe links below were extracted verbatim from raw `.jsonl` logs and `keyframes/` via `eval/extract_failure_cases.py`. Representative recovery clips are compiled into the 2.5-minute annotated demo video [`videos/demo.mp4`](../videos/demo.mp4) (`150.05 s`, `1280×720 H.264`, cropped single-layer subtitles synchronized frame-by-frame to physical action phases).
 
 ### 5.1 Representative Autonomous Recovery Cases
 

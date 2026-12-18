@@ -8,6 +8,32 @@
 
 ---
 
+## 快速导航（写论文 / 做 PPT / 准备 Pre / 读代码）
+
+本仓库已沉淀完整的自助说明文档、实测日志、配图与成品视频，直接按需查阅即可完整了解系统与实验细节：
+
+| 资料入口 | 用途说明 |
+|---|---|
+| **[`videos/demo.mp4`](videos/demo.mp4)** | **最终 2 分 30 秒标注演示视频（`150.05 s`）**：完整展示开环失败 vs. 同种子抓空恢复、误抓牛奶盒语义恢复、腕部视觉伺服与 `0.35x` 摩擦 / `2.0x` 重物滑脱恢复 |
+| **[`docs/README.md`](docs/README.md)** | **文档总导航**：按“写论文 / 做 PPT / 准备 Pre / 读代码”一键定位对应资料 |
+| **[`docs/system_walkthrough.md`](docs/system_walkthrough.md)** | **系统原理与代码全解**：端到端时序图、模块代码地图、7 大易混淆概念白话拆解、指标公式及与 Fast-RUA / PEAR 对比 |
+| **[`docs/demo_storyboard_and_pre_guide.md`](docs/demo_storyboard_and_pre_guide.md)** | **演示视频分镜剖析与 Pre 指南**：5 章精确时间轴、每一次失败/恢复拆解、4 例真实闭环失败、10 页 PPT 模板、Pre 讲稿与 8 题答辩 Q&A |
+| **[`docs/paper_and_ppt_assets.md`](docs/paper_and_ppt_assets.md)** | **论文 / PPT 素材库**：定量总表、耗时/Token 拆解表、15×5 逐局矩阵、带中英文图注的双视角关键帧图库与 6 条严谨措辞避坑清单 |
+| **[`report/report_zh.md`](report/report_zh.md)** / **[`report/report_en.md`](report/report_en.md)** | **定稿中英文正式技术报告**（已按 A40 实测数据与关键帧全量回填） |
+| **[`logs/ablation_libero_libero_object_t5_comparison.md`](logs/ablation_libero_libero_object_t5_comparison.md)** | **5 组 × 15 局 A40 实测对比总表**（附 75 局原始 `.jsonl` 与双视角关键帧） |
+
+### 5 组 75 局核心实验结果速览（`libero_object` Task 5，每组 15 局洗牌 + `+55 mm` 首抓偏移）
+
+| 实验组 | 控制模式 | 视角 | 摩擦 / 质量 | 成功率 | 平均阶段分 | 平均步数 (HL / Sim) | 恢复成功率 | 平均耗时 |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **`G1_closed_loop_dual_cam`** | `closed_loop` | `both` | `1.00 / 1.00` | **100.0%** (15/15) | **100.00** | `4.33 / 464` | **83.3%** (`15/18`) | `53.1s` |
+| **`G2_open_loop_no_recovery`** | `open_loop` | `both` | `1.00 / 1.00` | **0.0%** (0/15) | **3.33** | `2.00 / 353` | `N/A` (`0/0`) | `19.5s` |
+| **`G3_closed_loop_global_only`** | `closed_loop` | `global_only` | `1.00 / 1.00` | **86.7%** (13/15) | **90.00** | `5.13 / 558` | `58.3%` (`14/24`) | `44.5s` |
+| **`G4_closed_loop_physics_stress`** | `closed_loop` | `both` | `0.35 / 2.00` | **93.3%** (14/15) | **93.33** | `4.47 / 482` | `68.4%` (`13/19`) | `50.2s` |
+| **`G5_closed_loop_wrist_servo`** | `closed_loop+servo` | `both` | `1.00 / 1.00` | **93.3%** (14/15) | **93.33** | `4.33 / 487` | `72.2%` (`13/18`) | `47.9s` |
+
+---
+
 ## 核心特性
 
 - **零特权纯 RGB-D 感知**：策略仅接收第三人称全局 RGB-D 图像、腕部 RGB 图像、针孔相机内外参（`K`, `T_w_c`）及机械臂末端本体位姿，严禁向策略暴露任何仿真真值物体坐标、分割掩码或成功判定器。
@@ -56,16 +82,21 @@ flowchart LR
 │   └── build_demo_video.py      # 2~3 分钟带标题卡/章节/标注的 H.264 演示视频编译
 ├── scripts/                     # 一键环境配置、测试、验收与全量复现脚本
 │   ├── setup_env.sh             # 创建虚拟环境、安装锁定版本 LIBERO 与环境自检
-│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（38 项）
+│   ├── run_tests.sh             # 一键运行全部离线 CPU 单元测试（40 项）
 │   ├── run_smoke.sh             # 一键运行 1 局抓空->诊断->重抓验收并录屏
-│   └── run_all.sh               # 一键跑齐 G1-G4/G5 对照实验并合成 2~3 分钟终版视频
+│   └── run_all.sh               # 一键跑齐 G1-G4/G5 对照实验并合成 2~3 分钟演示视频
+├── docs/                        # 完整自助文档（原理、分镜失败剖析、PPT/Pre 指南与素材库）
+│   ├── README.md                # 文档总阅读导航
+│   ├── system_walkthrough.md    # 端到端原理、代码地图、易混淆概念与 Fast-RUA/PEAR 对比
+│   ├── demo_storyboard_and_pre_guide.md # 演示视频 5 章失败剖析、10 页 PPT 模板与答辩 Q&A
+│   └── paper_and_ppt_assets.md  # 论文/PPT 数据表、15x5 矩阵、关键帧图库与措辞避坑清单
 ├── report/                      # 正式中英文学术课程报告
-│   ├── README.md                # 报告结构与实验结果回填说明
+│   ├── README.md                # 报告溯源与 PDF 导出说明
 │   ├── report_zh.md             # 中文正式报告（论文格式）
 │   └── report_en.md             # 英文正式报告（论文格式）
 ├── tests/                       # 离线 CPU 单元测试（无需启动 MuJoCo 仿真）
 ├── logs/                        # 原始运行日志（.jsonl）、汇总统计、案例分析与关键帧
-├── videos/                      # 录制视频与合成演示成片（gitignored）
+├── videos/                      # 最终成品演示视频（`demo.mp4` 已入库；75 局原始录屏保持忽略）
 ├── requirements.txt             # Python 核心、LIBERO 与测试依赖
 ├── .env.example                 # 环境变量配置模板
 ├── README.md                    # 项目文档（英文主文档）
@@ -149,15 +180,17 @@ MUJOCO_GL=egl python3 eval/run_ablation.py \
 python3 eval/extract_failure_cases.py --exp-dir logs/<experiment_id>
 
 # 严格按 2~3 分钟区间合成带标题卡与结果汇总的演示视频（H.264 yuv420p）
-python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo_final_2_3min.mp4
+python3 eval/build_demo_video.py --auto --strict-duration --output videos/demo.mp4
 ```
 
 > **后端说明**：本项目主实验与验收基于 **LIBERO（MuJoCo）** 完成；`env/robotwin_env.py` 为 RoboTwin 2.0 预留的可选 GPU 适配接口（需配置 `ROBOTWIN_ROOT`）。
 
 ---
 
-## 课程技术报告（中英文）
+## 课程技术报告与配套文档
 
-中英文正式论文格式报告存放于 [`report/`](report/README.md)：
-- **中文报告**：[`report/report_zh.md`](report/report_zh.md)
-- **English Report**：[`report/report_en.md`](report/report_en.md)
+- **全套自助说明文档（原理 / 分镜剖析 / PPT 与 Pre 素材）**：[`docs/README.md`](docs/README.md)
+- **最终演示视频（`150.05 s`）**：[`videos/demo.mp4`](videos/demo.mp4)
+- **中英文正式论文报告**（[`report/README.md`](report/README.md)）：
+  - **中文报告**：[`report/report_zh.md`](report/report_zh.md)
+  - **English Report**：[`report/report_en.md`](report/report_en.md)

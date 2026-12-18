@@ -11,8 +11,10 @@ __pycache__/
 *.pem
 .harness-runtime/
 outputs/
-videos/
+videos/*
+!videos/demo.mp4
 *.mp4
+!videos/demo.mp4
 *.avi
 *.mov
 *.mkv

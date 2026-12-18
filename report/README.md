@@ -13,7 +13,8 @@ All methodology, system architecture, perception geometry, recovery state-machin
 
 1. **Ablation Comparison Table**: [`logs/ablation_libero_libero_object_t5_comparison.md`](../logs/ablation_libero_libero_object_t5_comparison.md) and each group's `logs/<exp_id>/summary.json`.
 2. **Recovery & Failure Case Timelines**: `logs/<exp_id>/case_analysis.md`, raw `ep_XX_seedY.jsonl`, and corresponding dual-view PNGs under `logs/<exp_id>/keyframes/`.
-3. **Demonstration Video Reference**: `videos/demo_final_2_3min.mp4` (`150.05s`, 1280×720 H.264 `yuv420p`, single-layer frame-accurate subtitles, verified within 120–180 seconds via `--strict-duration`).
+3. **Demonstration Video Reference**: [`videos/demo.mp4`](../videos/demo.mp4) (`150.05s`, 1280×720 H.264 `yuv420p`, single-layer frame-accurate subtitles, verified within 120–180 seconds via `--strict-duration`).
+4. **Paper / PPT / Pre Supporting Docs**: [`docs/README.md`](../docs/README.md) (complete architecture walkthrough, video storyboard & failure analyses, 15×5 result matrix, keyframe gallery, and presentation Q&A guide).
 
 ## PDF Export Reference
 

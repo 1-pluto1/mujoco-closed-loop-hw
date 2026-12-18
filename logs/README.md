@@ -19,5 +19,5 @@ logs/
 
 ## Version Control Policy
 
-- **Tracked in Git**: `*.jsonl`, `*.json`, `*.md`, `*.csv`, and curated keyframe screenshots (`*.png`).
-- **Excluded via `.gitignore`**: Large MP4 recordings (`videos/`, `*.mp4`), model weights (`*.pt`, `*.pth`, `*.safetensors`, `*.ckpt`), and local credentials (`.env`, `env.sh`).
+- **Tracked in Git**: `*.jsonl`, `*.json`, `*.md`, `*.csv`, curated keyframe screenshots (`*.png`), and the final compiled demonstration video (`videos/demo.mp4`).
+- **Excluded via `.gitignore`**: Raw per-episode MP4 recordings (`videos/*` except `videos/demo.mp4`), model weights (`*.pt`, `*.pth`, `*.safetensors`, `*.ckpt`), and local credentials (`.env`, `env.sh`).
