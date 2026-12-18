@@ -1,20 +1,22 @@
-# MuJoCo 桌面操作闭环控制 — Agent & Contributor Guide
+# Contributor & Agent Guide
 
-This repository is the lightweight pure-Python course project **"MuJoCo 桌面操作闭环控制"** targeting **LIBERO (MuJoCo)** (and optional RoboTwin 2.0 adapter).
+Repository guide for **Closed-Loop Tabletop Manipulation in MuJoCo** (`mujoco-closed-loop-hw`), targeting **LIBERO (MuJoCo / robosuite)** with an optional RoboTwin 2.0 adapter.
 
-## Layout
+## Repository Layout
 
-- `env/`: tabletop environment adapters (`base.py`, `libero_env.py`, `robotwin_env.py`) with dual cameras (`agentview` + `robot0_eye_in_hand`), randomized tabletop object shuffling, BDDL target-only stage scoring, and physics perturbations (`friction_scale`, `mass_scale`).
-- `control/`: zero-dependency OpenAI-compatible VLM client (`vlm_client.py`), RGB-D 2D-to-3D unprojection (`vision_estimator.py`), OSC_POSE / IK motion primitives (`motion_primitives.py`), and closed-loop verification / recovery state machine + HUD video renderer (`closed_loop_agent.py`).
-- `eval/`: 15-episode evaluator (`run_15_episodes.py`), ablation runner (`run_ablation.py`), failure/recovery timeline extractor (`extract_failure_cases.py`), and 2–3 minute annotated demo video compiler (`build_demo_video.py`).
-- `tests/`: lightweight CPU-only pytest suite (`test_env_logic.py`, `test_control_agent.py`, `test_eval_scripts.py`).
-- `logs/`: raw `.jsonl` episode logs, `summary.json`, `summary.md`, `case_analysis.md`, and selected keyframe `.png`s (MP4 videos stay gitignored under `videos/`).
+- `env/`: Tabletop environment adapters (`base.py`, `libero_env.py`, `robotwin_env.py`) with dual cameras (`agentview` + `robot0_eye_in_hand`), collision-free tabletop object shuffling, BDDL target-only stage scoring, scene rubric validation, and physics perturbations (`friction_scale`, `mass_scale`).
+- `control/`: Zero-dependency OpenAI-compatible VLM client (`vlm_client.py`), RGB-D 2D-to-3D unprojection (`vision_estimator.py`), `OSC_POSE` motion primitives (`motion_primitives.py`), and dual-stage closed-loop recovery state machine + HUD video renderer (`closed_loop_agent.py`).
+- `eval/`: 15-episode benchmark runner (`run_15_episodes.py`), `G1`–`G5` ablation runner (`run_ablation.py`), VLM timeline/keyframe extractor (`extract_failure_cases.py`), and strict 2–3 minute H.264 demo compiler (`build_demo_video.py`).
+- `scripts/`: One-click setup (`setup_env.sh`), offline test (`run_tests.sh`), smoke test (`run_smoke.sh`), and full reproduction (`run_all.sh`) scripts.
+- `report/`: Formal bilingual technical reports (`report_zh.md`, `report_en.md`, `README.md`).
+- `tests/`: Offline CPU-only pytest suite (`test_env_logic.py`, `test_control_agent.py`, `test_eval_scripts.py`).
+- `logs/`: Experiment JSONL logs, summaries, case analyses, and selected keyframe PNGs.
 
-## Invariants
+## Engineering Invariants
 
-- The policy never receives privileged simulator ground truth (no GT object poses, segmentation, or success predicates in `Observation`).
-- Stage scoring (`check_stage`) awards 50 points only when the parsed target object is lifted (never for lifting a distractor) and 100 points only when the benchmark's official `check_success()` succeeds.
-- Run local CPU verification via `.venv/bin/python -m pytest -v tests/` before committing or submitting A40 jobs.
+- **Zero Privileged State**: Never expose simulator ground-truth object poses, segmentation masks, or oracle predicates inside `Observation` or VLM prompts.
+- **Strict Target Scoring**: `check_stage()` awards 50 points exclusively when a verified BDDL target object is lifted `> 4.5 cm` (never on distractor lift or unresolved targets) and 100 points exclusively on official `check_success()`.
+- **Pre-Commit Verification**: Always run `bash scripts/run_tests.sh` and `bash -n scripts/*.sh` before committing or submitting A40 jobs.
 
 ## Local lab GPU authorization (course project, 2026-12-15)
 

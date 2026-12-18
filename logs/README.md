@@ -1,7 +1,23 @@
-# 运行日志目录（`logs/`）
+# Experiment Logs & Evaluation Artifacts (`logs/`)
 
-本目录用于存放 15 局随机评测与对照实验的原始运行日志（`.jsonl`）、汇总统计（`summary.json` / `summary.md`）以及报告所需的少量关键帧截图（`.png`）。
+This directory stores reproducible evaluation artifacts produced by `eval/run_15_episodes.py`, `eval/run_ablation.py`, and `eval/extract_failure_cases.py`.
 
-> **Git 提交规范**：
-> - 允许提交：`*.jsonl`、`*.json`、`*.md`、`*.csv`、以及精选关键帧截图（`.png`）。
-> - 禁止提交：大体积录屏文件（`*.mp4`）、模型权重（`*.pt` / `*.safetensors`）和 `.env` 密钥（已在 `.gitignore` 中屏蔽）。
+## Directory Layout
+
+Each experiment group writes to `logs/<experiment_id>/`:
+
+```text
+logs/
+├── ablation_<backend>_<suite>_t<id>_comparison.md   # Cross-group ablation comparison table
+└── <experiment_id>/
+    ├── summary.json                                 # Run metadata, git revisions, aggregate & per-episode metrics
+    ├── summary.md                                   # Human-readable aggregate and per-episode Markdown tables
+    ├── case_analysis.md                             # Recovery demo candidates & failure case VLM timelines
+    ├── ep_01_seed0.jsonl ... ep_15_seed14.jsonl     # Step-by-step raw VLM plans, verdicts & recovery logs
+    └── keyframes/                                   # Selected gridded dual-view PNG keyframes
+```
+
+## Version Control Policy
+
+- **Tracked in Git**: `*.jsonl`, `*.json`, `*.md`, `*.csv`, and curated keyframe screenshots (`*.png`).
+- **Excluded via `.gitignore`**: Large MP4 recordings (`videos/`, `*.mp4`), model weights (`*.pt`, `*.pth`, `*.safetensors`, `*.ckpt`), and local credentials (`.env`, `env.sh`).
