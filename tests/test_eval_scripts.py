@@ -648,3 +648,32 @@ def test_libero_lazy_depth_and_cached_calibration() -> None:
     assert full.global_rgb.shape == (16, 16, 3)
     assert full.global_depth_m.shape == (16, 16)
     assert counters["K"] == 1 and counters["T"] == 1 and counters["depth"] == 1
+
+
+def test_build_demo_video_group_labels_servo_pill_and_word_wrap() -> None:
+    assert (
+        build_demo_video._format_group_label("ablation_libero_libero_object_t5_G1_closed_loop_dual_cam")
+        == "G1: Dual-Cam Closed-Loop"
+    )
+    assert (
+        build_demo_video._format_group_label("ablation_libero_libero_object_t5_G3_closed_loop_global_only")
+        == "G3: Global-Only (No Wrist)"
+    )
+    assert (
+        build_demo_video._format_group_label("ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo")
+        == "G5: Wrist Visual Servo"
+    )
+
+    segs = build_demo_video.build_event_segments(
+        [
+            {"stage": "visual_grounding", "plan": {"target_name": "tomato sauce", "goal_name": "basket"}},
+            {"stage": "wrist_visual_servo", "delta_world_xy": [-0.02, 0.0], "servo": {"reason": "centered"}},
+        ],
+        {"mode": "closed_loop"},
+    )
+    assert [s.short_label for s in segs] == ["Ground", "Servo"]
+    assert segs[1].badge == "[WRIST SERVO]"
+
+    wrapped = build_demo_video._wrap_lines("The tomato sauce can is visible inside the woven basket.", width=26, max_lines=1)
+    assert len(wrapped) == 1 and wrapped[0].endswith("...")
+    assert not wrapped[0].endswith("visibl...")

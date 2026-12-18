@@ -74,9 +74,56 @@ def _wrap_lines(text: str, width: int, max_lines: int) -> List[str]:
     lines = textwrap.wrap(clean, width=width, break_long_words=True, break_on_hyphens=False)
     if len(lines) > max_lines:
         lines = lines[:max_lines]
-        if len(lines[-1]) > 3:
-            lines[-1] = lines[-1][:-3].rstrip() + "..."
+        last = lines[-1]
+        if len(last) > 3:
+            budget = max(4, width - 3)
+            trimmed = last[:budget].rstrip()
+            if " " in trimmed and len(trimmed.rsplit(" ", 1)[0]) >= max(4, int(budget * 0.45)):
+                trimmed = trimmed.rsplit(" ", 1)[0].rstrip(" ,;:-")
+            lines[-1] = trimmed + "..."
     return lines
+
+
+def _fit_single_line_px(draw: ImageDraw.ImageDraw, text: str, font: Any, max_px: int) -> str:
+    """Truncate text cleanly at a word boundary to fit within max_px pixels."""
+    clean = " ".join(_ascii_safe(text).split())
+    if not clean or draw.textlength(clean, font=font) <= max_px:
+        return clean
+    words = clean.split(" ")
+    acc: List[str] = []
+    for w in words:
+        cand = " ".join(acc + [w]) + "..."
+        if draw.textlength(cand, font=font) <= max_px:
+            acc.append(w)
+        else:
+            break
+    if acc:
+        return " ".join(acc).rstrip(" ,;:-") + "..."
+    # Single very long token fallback
+    cur = clean
+    while len(cur) > 4 and draw.textlength(cur + "...", font=font) > max_px:
+        cur = cur[:-1]
+    return cur + "..."
+
+
+def _format_group_label(name: str, meta: Optional[Dict[str, Any]] = None) -> str:
+    """Format raw experiment slug into a concise, human-readable label for the results card."""
+    known = {
+        "G1_closed_loop_dual_cam": "G1: Dual-Cam Closed-Loop",
+        "G2_open_loop_no_recovery": "G2: Open-Loop Baseline",
+        "G3_closed_loop_global_only": "G3: Global-Only (No Wrist)",
+        "G4_closed_loop_physics_stress": "G4: Physics Stress",
+        "G5_closed_loop_wrist_servo": "G5: Wrist Visual Servo",
+    }
+    raw = _ascii_safe(name)
+    for key, label in known.items():
+        if key in raw:
+            return label
+    cleaned = re.sub(r"^ablation_(?:libero|robotwin)_[A-Za-z0-9_]+?_t\d+_", "", raw)
+    cleaned = cleaned.replace("_", " ").strip()
+    if len(cleaned) > 28:
+        cleaned = cleaned[:25].rstrip() + "..."
+    return cleaned or raw[:28]
 
 
 def _draw_pill(
@@ -167,7 +214,7 @@ def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, A
             goal = plan.get("goal_name") or plan.get("goal_container") or "goal basket"
             nar = f"VLM grounds target '{tgt}' and goal '{goal}' from calibrated RGB-D view."
             specs.append(("[GROUNDING]", ACCENT_CYAN, nar, "Ground", 0.0, ""))
-            weights.append(1.2)
+            weights.append(0.45)
         elif stage == "verify_grasp":
             att = ev.get("attempt", 1)
             offset = ev.get("offset_xy", [0.0, 0.0])
@@ -190,7 +237,7 @@ def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, A
             else:
                 nar = f"Attempt #{att}: VLM grasp check -> {status}. {reason}"
                 specs.append((f"[GRASP: {status or 'CHECK'}]", ACCENT_AMBER, nar, f"Check#{att}", 0.0, ""))
-            weights.append(2.8)
+            weights.append(4.2 if int(att) == 1 else 3.4)
         elif stage == "recovery_action":
             att = ev.get("attempt", ev.get("cycle", 1))
             act = ev.get("action", "OPEN_LIFT_REALIGN_RETRY")
@@ -198,7 +245,16 @@ def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, A
             ref_note = f" -> re-grounded target at {ref_xy}" if ref_xy else ""
             nar = f"Recovery #{att}: executing {act}{ref_note} with safe clearance lift."
             specs.append(("[RECOVERY LOOP]", ACCENT_MAGENTA, nar, "Recover", 1.1, f"RECOVERY: {act}"))
-            weights.append(2.0)
+            weights.append(1.3)
+        elif stage == "wrist_visual_servo":
+            delta = ev.get("delta_world_xy") or [0.0, 0.0]
+            servo_reason = str((ev.get("servo") or {}).get("reason", ""))
+            nar = (
+                f"Eye-in-hand wrist servo refines XY by ({delta[0]:+.3f}, {delta[1]:+.3f})m."
+                + (f" {servo_reason}" if servo_reason else "")
+            )
+            specs.append(("[WRIST SERVO]", ACCENT_CYAN, nar, "Servo", 0.0, ""))
+            weights.append(0.85)
         elif stage == "verify_place":
             cyc = ev.get("cycle", 1)
             if status == "PLACED_SUCCESS":
@@ -225,12 +281,12 @@ def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, A
                         f"VLM DETECTED {status} -> Re-grasp Cycle",
                     )
                 )
-            weights.append(2.6)
+            weights.append(2.8)
         elif stage == "after_grasp_open_loop":
             lifted = ev.get("sim_lifted", False)
             nar = f"Open-loop grasp check (no VLM recovery): sim_lifted={lifted}."
             specs.append(("[OPEN-LOOP]", ACCENT_AMBER, nar, "OpenLoop", 1.2, "OPEN-LOOP: No Recovery Loop"))
-            weights.append(2.2)
+            weights.append(3.6)
         else:
             nar = f"Stage '{stage}': {reason or ev.get('action', '')}".strip()
             specs.append((f"[{stage.upper()}]", ACCENT_CYAN, nar, stage[:8], 0.0, ""))
@@ -509,14 +565,16 @@ def render_chapter_card(
     if instr:
         draw.text((98, box_y0 + 22), _ascii_safe(f'Instruction: "{instr}"'), font=f_sec, fill=ACCENT_AMBER)
 
-    draw.text((98, box_y0 + 66), "KEY EPISODE TIMELINE", font=f_sec, fill=ACCENT_CYAN)
-    row_y = box_y0 + 104
-    for seg in segments[:5]:
+    draw.text((98, box_y0 + 62), "KEY EPISODE TIMELINE", font=f_sec, fill=ACCENT_CYAN)
+    row_y = box_y0 + 96
+    max_text_right = width - 96
+    for seg in segments[:6]:
         x_after = _draw_pill(draw, (98, row_y), seg.badge, load_font(14), seg.badge_color, pad_x=10, pad_y=4)
-        nar = _wrap_lines(seg.narration, width=78, max_lines=1)
-        if nar:
-            draw.text((x_after + 14, row_y + 2), nar[0], font=f_step, fill=TEXT_PRIMARY)
-        row_y += 48
+        avail_px = max(200, max_text_right - (x_after + 14))
+        line_txt = _fit_single_line_px(draw, seg.narration, f_step, avail_px)
+        if line_txt:
+            draw.text((x_after + 14, row_y + 2), line_txt, font=f_step, fill=TEXT_PRIMARY)
+        row_y += 43
 
     return im
 
@@ -619,7 +677,7 @@ def render_annotated_frame(
         if chip_x > width - 70:
             break
 
-    nar_lines = _wrap_lines(active_seg.narration, width=108, max_lines=2)
+    nar_lines = _wrap_lines(active_seg.narration, width=116, max_lines=2)
     ny = vp_y1 + 56
     for ln in nar_lines:
         draw.text((22, ny), ln, font=f_nar, fill=TEXT_PRIMARY)
@@ -658,14 +716,14 @@ def render_results_card(
     draw.rounded_rectangle((tbl_x0, tbl_y0, tbl_x1, tbl_y1), radius=12, fill=BG_PANEL, outline=BORDER_SUBTLE, width=2)
 
     cols = [
-        ("Experiment / Group", 300),
-        ("Mode", 125),
-        ("Fric", 65),
-        ("Mass", 65),
+        ("Experiment / Group", 315),
+        ("Mode", 118),
+        ("Fric", 60),
+        ("Mass", 60),
         ("Eps", 50),
-        ("Success", 100),
-        ("Score", 90),
-        ("Steps (HL/Sim)", 155),
+        ("Success", 95),
+        ("Score", 85),
+        ("Steps (HL/Sim)", 165),
         ("Rec Rate", 115),
     ]
     cx = tbl_x0 + 22
@@ -684,6 +742,8 @@ def render_results_card(
             eps = data.get("episodes") or [{}]
             ep0 = eps[0] if eps else {}
             mode = str(meta.get("mode") or ep0.get("mode") or "-")
+            if bool(meta.get("wrist_servo", ep0.get("wrist_servo", False))) and mode == "closed_loop":
+                mode = "cl+servo"
             fric = meta.get("friction_scale", ep0.get("friction_scale", 1.0))
             mass = meta.get("mass_scale", ep0.get("mass_scale", 1.0))
             n_ep = s.get("num_episodes", 0)
@@ -691,11 +751,9 @@ def render_results_card(
             score = float(s.get("avg_stage_score", 0.0))
             steps = float(s.get("avg_steps", 0.0))
             sim_steps = s.get("avg_sim_steps")
-            steps_disp = f"{steps:.1f} / {float(sim_steps):.0f}" if sim_steps is not None else f"{steps:.2f}"
+            steps_disp = f"{steps:.2f} / {float(sim_steps):.0f}" if sim_steps is not None else f"{steps:.2f}"
             rec_r = float(s.get("recovery_success_rate", 0.0)) * 100.0
-            disp_name = _ascii_safe(name)
-            if len(disp_name) > 27:
-                disp_name = disp_name[:24] + "..."
+            disp_name = _format_group_label(name, meta)
 
             row_vals = [
                 (disp_name, TEXT_PRIMARY),

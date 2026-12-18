@@ -7,18 +7,17 @@ This directory contains the formal bilingual technical reports (4–6 pages targ
 - [`report_zh.md`](report_zh.md) — Formal Simplified Chinese technical report (中文正式报告)
 - [`report_en.md`](report_en.md) — Formal English technical report (英文正式报告)
 
-## Synchronizing Experimental Data After A40 Runs
+## Experiment Provenance & Artifacts
 
-All methodology, system architecture, perception geometry, recovery state-machine logic, and evaluation protocol sections match the current implementation (`env/`, `control/`, `eval/`). Quantitative result cells and failure-case entries in Sections 4–5 are marked as pending until the post-upgrade A40 evaluation suite finishes.
+All methodology, system architecture, perception geometry, recovery state-machine logic, evaluation protocols, quantitative tables, and failure-case studies in Sections 1–6 reflect the verified 5-group × 15-episode NVIDIA A40 evaluation suite (`bd42397` / pinned LIBERO `8f1084e`, `deepseek-flash`):
 
-After running `bash scripts/run_all.sh`, fill Sections 4–5 directly from the generated artifacts:
-1. **Ablation Comparison Table**: `logs/ablation_libero_libero_object_t5_comparison.md` and each group's `logs/<exp_id>/summary.json`.
+1. **Ablation Comparison Table**: [`logs/ablation_libero_libero_object_t5_comparison.md`](../logs/ablation_libero_libero_object_t5_comparison.md) and each group's `logs/<exp_id>/summary.json`.
 2. **Recovery & Failure Case Timelines**: `logs/<exp_id>/case_analysis.md`, raw `ep_XX_seedY.jsonl`, and corresponding dual-view PNGs under `logs/<exp_id>/keyframes/`.
-3. **Demonstration Video Reference**: `videos/demo_final_2_3min.mp4` (verified within 120–180 seconds via `--strict-duration`).
+3. **Demonstration Video Reference**: `videos/demo_final_2_3min.mp4` (`150.05s`, 1280×720 H.264 `yuv420p`, verified within 120–180 seconds via `--strict-duration`).
 
 ## PDF Export Reference
 
-Either report can be exported to a 4–6 page PDF using Pandoc + XeLaTeX (or Typst / VS Code Markdown PDF) once Sections 4–5 are populated with final figures and tables:
+Either report can be exported to a 4–6 page PDF using Pandoc + XeLaTeX (or Typst / VS Code Markdown PDF):
 
 ```bash
 # Example (English)

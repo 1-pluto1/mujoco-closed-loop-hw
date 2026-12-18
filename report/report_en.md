@@ -1,12 +1,12 @@
 # Closed-Loop Vision-Language Tabletop Manipulation in MuJoCo Using Pure RGB-D Perception
 
-> **Document Note**: Formal English technical report (Chinese counterpart available at [`report_zh.md`](report_zh.md)). Sections 1–3 and 6 reflect the verified repository implementation; quantitative result cells and case-study entries in Sections 4–5 are reserved for post-A40 artifacts generated from commit `5bd9171`.
+> **Document Note**: Formal English technical report (Chinese counterpart available at [`report_zh.md`](report_zh.md)). All quantitative metrics and case studies below come directly from the 5-group, 75-episode full-recording evaluation run on the Lab NVIDIA A40 cluster (MuJoCo EGL headless rendering, code commit `bd42397`, pinned LIBERO commit `8f1084e`, VLM `deepseek-flash`), backed by raw logs and keyframes under [`logs/`](../logs/).
 
 ---
 
 ## Abstract
 
-Tabletop object manipulation in cluttered environments frequently fails under open-loop execution due to visual localization drift, distractor interference, grasp slippage, and placement inaccuracies. Built on **LIBERO (MuJoCo / robosuite)** and inspired by the Robot-Use Agent (RUA) paradigm, this work presents a lightweight, pure-Python closed-loop manipulation framework operating under **zero privileged simulator information**. The policy consumes only third-person RGB-D imagery, eye-in-hand wrist RGB imagery, pinhole camera calibration parameters, and robot end-effector proprioception. A multimodal Vision-Language Model (VLM) performs multi-step task decomposition, coordinate-grid visual grounding, and dual-view post-action state verification, while low-level Operational Space Control (`OSC_POSE`) primitives execute obstacle-clearing pick-and-place motions. Upon detecting missed grasps, wrong-object grasps, misalignment, out-of-container drops, or unreleased grasps, an explicit state machine triggers targeted recovery actions and optional eye-in-hand visual servoing within bounded retry and step budgets. To ensure rigorous evaluation, we implement collision-free tabletop object shuffling, strict BDDL target-only stage scoring (`0 / 50 / 100`), dual-granularity step accounting (high-level and simulator control steps), and multi-axis controllable perturbations across a 15-episode ablation suite.
+Tabletop object manipulation in cluttered environments frequently fails under open-loop execution due to visual localization drift, distractor interference, grasp slippage, and placement inaccuracies. Built on **LIBERO (MuJoCo / robosuite)** and inspired by the Robot-Use Agent (RUA) paradigm, this work presents a lightweight, pure-Python closed-loop manipulation framework operating under **zero privileged simulator information**. The policy consumes only third-person RGB-D imagery, eye-in-hand wrist RGB imagery, pinhole camera calibration parameters, and robot end-effector proprioception. A multimodal Vision-Language Model (VLM) performs multi-step task decomposition, coordinate-grid visual grounding, and dual-view post-action state verification, while low-level Operational Space Control (`OSC_POSE`) primitives execute obstacle-clearing pick-and-place motions. Upon detecting missed grasps, wrong-object grasps, misalignment, out-of-container drops, or unreleased grasps, an explicit state machine triggers targeted recovery actions and optional eye-in-hand visual servoing within bounded retry and step budgets. Across a 5-group, 75-episode evaluation suite featuring 5 tabletop distractors, collision-free per-episode object shuffling, strict BDDL target-only stage scoring (`0 / 50 / 100`), and a `+5.5 cm` first-grasp offset perturbation, our dual-camera closed-loop baseline achieves **100.0% (15/15)** task success and **100.00** average stage score versus **0.0% (0/15)** / **3.33** for open-loop execution, while maintaining **93.3% (14/15)** success under combined `0.35x` low-friction and `2.0x` heavy-mass physical stress.
 
 **Keywords**: Embodied AI, MuJoCo, Vision-Language Models, Pure RGB-D Grounding, Closed-Loop Control, Autonomous Failure Recovery
 
@@ -124,50 +124,75 @@ All groups run **15 episodes** (`seed = 0..14`) with shuffling enabled, first-gr
 
 ## 4. Experimental Results and Ablation Analysis
 
-> **[Pending Post-A40 Data]** Quantitative entries below will be populated directly from `logs/ablation_libero_libero_object_t5_comparison.md` and each group's `summary.json` after executing the post-upgrade (`5bd9171`) 15-episode A40 evaluation suite.
+All quantitative results below were collected from commit `bd42397` (pinned LIBERO `8f1084e`) on the Lab NVIDIA A40 GPU server (`render_backend=egl`, `384×384` camera resolution, `deepseek-flash` multimodal backend) across **5 groups × 15 episodes = 75 valid episodes** (`0` runtime errors, `15/15` unique shuffled target layouts per group, all 75 dual-view MP4 rollouts recorded). Raw comparison outputs are stored in [`logs/ablation_libero_libero_object_t5_comparison.md`](../logs/ablation_libero_libero_object_t5_comparison.md) and each group's `summary.json`.
 
 ### 4.1 15-Episode Benchmark and Ablation Summary
 
 | Group | Mode | Camera | Friction / Mass | Shuffle | Episodes | Success Rate | Avg Stage Score | Avg Steps (HL / Sim) | Recovery Rate | Avg Time (s) | Avg Tokens / Ep |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `G1_closed_loop_dual_cam` | `closed_loop` | `both` | `1.00 / 1.00` | Yes | 15 | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `G2_open_loop_no_recovery` | `open_loop` | `both` | `1.00 / 1.00` | Yes | 15 | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `G3_closed_loop_global_only` | `closed_loop` | `global_only` | `1.00 / 1.00` | Yes | 15 | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `G4_closed_loop_physics_stress` | `closed_loop` | `both` | `0.35 / 2.00` | Yes | 15 | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
-| `G5_closed_loop_wrist_servo` *(opt.)* | `closed_loop+servo` | `both` | `1.00 / 1.00` | Yes | 15 | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+| `G1_closed_loop_dual_cam` | `closed_loop` | `both` | `1.00 / 1.00` | Yes | 15 | **100.0%** (15/15) | **100.00** | `4.33 / 464` | **83.3%** (`15/18`) | `53.1` | `7986` |
+| `G2_open_loop_no_recovery` | `open_loop` | `both` | `1.00 / 1.00` | Yes | 15 | **0.0%** (0/15) | **3.33** | `2.00 / 353` | `0.0%` (`0/0`) | `19.5` | `1378` |
+| `G3_closed_loop_global_only` | `closed_loop` | `global_only` | `1.00 / 1.00` | Yes | 15 | **86.7%** (13/15) | **90.00** | `5.13 / 558` | `58.3%` (`14/24`) | `44.5` | `6984` |
+| `G4_closed_loop_physics_stress` | `closed_loop` | `both` | `0.35 / 2.00` | Yes | 15 | **93.3%** (14/15) | **93.33** | `4.47 / 482` | `68.4%` (`13/19`) | `50.2` | `6459` |
+| `G5_closed_loop_wrist_servo` *(opt.)* | `closed_loop+servo` | `both` | `1.00 / 1.00` | Yes | 15 | **93.3%** (14/15) | **93.33** | `4.33 / 487` | `72.2%` (`13/18`) | `47.9` | `7875` |
 
 ### 4.2 Key Findings
 
-1. **Closed-Loop vs. Open-Loop Recovery (`G1` vs. `G2`)**: `[TBD: analyze success-rate recovery margin, stage-score gain, and recovery success rate]`.
-2. **Dual-View vs. Global-Only Inspection (`G1` vs. `G3`)**: `[TBD: analyze the role of wrist close-ups in preventing false-positive GRASPED verdicts]`.
-3. **Robustness Under Low Friction and High Mass (`G1` vs. `G4`)**: `[TBD: analyze slippage frequency, extra retry cycles, and overall task resilience]`.
-4. **Latency and Token Cost Breakdown**: `[TBD: summarize VLM latency vs. simulation time and prompt-cache utilization]`.
+1. **Closed-Loop vs. Open-Loop Recovery (`G1` vs. `G2`)**: Under per-episode tabletop shuffling and the `+5.5 cm` first-grasp XY perturbation, the open-loop baseline `G2` drops to **0.0% (0/15)** success and **3.33** average stage score (only Ep 01 grazed the target for a partial score of `50` before failing placement, while Ep 02–15 all scored `0` via `MISSED_GRASP_OPEN_LOOP`). By contrast, dual-camera closed-loop `G1` reaches **100.0% (15/15, +100.0 pp)** and **100.00 (+96.67 pts)**, triggering **18** autonomous recoveries with **83.3% (15/18)** recovery success across three distinct fault types: `MISSED_GRASP` (16), `WRONG_OBJECT` (1, Ep 08), and place-stage `STILL_HOLDING` (1, Ep 01).
+2. **Dual-View vs. Global-Only Inspection (`G1` vs. `G3`)**: Removing the eye-in-hand wrist camera reduces task success by **-13.3 pp** (`100.0% -> 86.7%`, 13/15), average stage score by **-10.00 pts** (`100.00 -> 90.00`), and recovery success rate by **-25.0 pp** (`83.3% -> 58.3%`, `14/24` vs. `15/18`), while inflating steps to `5.13 / 558` (vs. `4.33 / 464`) and VLM calls to `6.13/ep` (vs. `5.40/ep`). Detailed traces confirm two classic single-view failure mechanisms: a **false-negative `MISSED_GRASP`** on a validly lifted target occluded against the tabletop (`G3` Ep 01), and a **hallucinated `WRONG_OBJECT`** on an empty `0.001 m` gripper projected over red clutter (`G3` Ep 13).
+3. **Robustness Under Low Friction and High Mass (`G1` vs. `G4`)**: Scaling sliding friction down to `0.35x` while doubling object mass and inertia (`2.00x`), dual-camera closed-loop `G4` still achieves **93.3% (14/15)** success and **93.33** stage score with only minor overhead (`4.47 / 482` steps vs. `4.33 / 464`; `19` vs. `18` recovery triggers). Only Ep 03 (`seed=2`) exhausted retries under combined slippage and adjacent brown-bottle clutter, demonstrating strong resilience to unmodeled physical shifts.
+4. **Eye-in-Hand Wrist Servo Tradeoffs (`G1` vs. `G5`)**: Enabling `--wrist-servo` yields **93.3% (14/15)** success (`1.20` avg servo calls/ep, `6.53` total VLM calls/ep). On cluttered `seed=2`, wrist servo accelerated convergence—`G5` Ep 03 recovered from a wrong-object grasp and placed the target in **4 HL steps** via `dx = -0.0208 m` alignment (versus 6 HL steps in `G1` Ep 03 and failure in `G4` Ep 03). However, on `seed=12` (`G5` Ep 13), constant camera-to-fingertip parallax at the `z = 0.24 m` hover height pulled the target repeatedly along `-X` (`-0.040 / -0.011 / -0.019 m`) away from an accurate global RGB-D estimate, illustrating why optical-axis center calibration is essential for eye-in-hand servoing.
+5. **Latency and Token Cost Breakdown**: In `G1`, mean episode time (**53.1 s**) splits evenly between VLM API round-trips (**26.4 s, 49.7%**, mean `4.89 s/call`) and MuJoCo EGL simulation + MP4 encoding (**26.7 s, 50.3%**). Thanks to the `512px` grid cap and JPEG encoding, image uploads average only **339–483 KB/ep** across closed-loop groups (`409.8 KB/ep` in `G1`, `71.2 KB/ep` in `G2`). Prompt-cache hit rates (`cached_tokens / prompt_tokens`) reach **22.9%** in `G1` (`9,084 / 39,646`) and **52.2%** in `G2` (`3,840 / 7,350`). Completion tokens exceed prompt tokens (`80,141` vs. `39,646` in `G1`) largely due to internal reasoning tokens emitted by `deepseek-flash`, totaling `460,228` tokens across all 75 episodes.
 
 ---
 
 ## 5. Case Studies: Recovery and Failure Analysis
 
-> **[Pending Post-A40 Artifacts]** Populate using timelines extracted by `eval/extract_failure_cases.py` (`case_analysis.md`) and dual-view screenshots from `logs/<exp_id>/keyframes/`.
+All timelines and keyframe links below were extracted verbatim from raw `.jsonl` logs and `keyframes/` via `eval/extract_failure_cases.py`. Representative recovery clips are compiled into the 2.5-minute annotated demo video [`videos/demo_final_2_3min.mp4`](../videos/demo_final_2_3min.mp4) (`150.05 s`, `1280×720 H.264`).
 
-### 5.1 Representative Autonomous Recovery Case
+### 5.1 Representative Autonomous Recovery Cases
 
-- **Episode Reference**: `[TBD: Experiment Group / Episode / Seed / Demo Video Timestamp]`
-- **Event Timeline**: `[TBD: First-grasp offset -> VLM detects MISSED_GRASP / WRONG_OBJECT -> Reset & standalone re-ground -> Successful re-grasp -> PLACED_SUCCESS]`
-- **Keyframes**: `[TBD: Embed dual-view PNG sequence from logs/<exp_id>/keyframes/]`
+#### Case A: Same-Seed Open-Loop Failure vs. Closed-Loop Missed-Grasp Recovery (`G1` Ep 02 vs. `G2` Ep 02, `seed=1`)
+- **Episode Reference**: `G1_closed_loop_dual_cam` / Episode `02` / `seed=1` (`stage_score=100`, `4` HL / `378` Sim steps, `1/1` recovery; demo video `CH 02: 00:24.7–00:47.4`, directly contrasted with open-loop failure `G2` Ep 02 in `CH 01: 00:07.5–00:21.7`).
+- **Event Timeline** ([`ep_02_seed1.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_02_seed1.jsonl)):
+  1. **Initial Grounding (Step 0)**: On the shuffled layout, standalone global RGB-D grounding estimates target `[-0.1596, 0.0290, 0.0294]` and basket `[0.0320, 0.2723, 0.0825]`.
+  2. **Perturbed Miss & Diagnosis (Step 1)**: The `+5.5 cm` offset induces an empty grasp (`sim_lifted=False`, `gripper_width=0.001 m`). Dual-view `verify_state()` fuses wrist imagery and the `0.001 m` proprioceptive cue to emit **`MISSED_GRASP`** (whereas open-loop `G2` Ep 02 terminates with score `0`).
+  3. **Reset & Failure-Memory Re-Grounding (Step 2)**: `OPEN_LIFT_REALIGN_RETRY` retracts cleanly and re-queries standalone global grounding with prior failure feedback, refining target coordinates to grid `[54.0, 48.0]` (`[-0.1552, 0.0392, 0.0202]`).
+  4. **Verified Re-Grasp & Placement (Steps 3–4)**: Attempt 2 lifts the tomato sauce can cleanly (`gripper_width=0.0627 m`, `sim_lifted=True`, verdict **`GRASPED`**), clears obstacles, and completes **`PLACED_SUCCESS`** (`100/100`).
+- **Keyframes**:
+  - Attempt 1 (`MISSED_GRASP`): [`ep02_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep02_c1_grasp_a1.png)
+  - Attempt 2 (`GRASPED`): [`ep02_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep02_c1_grasp_a2.png)
+  - Placement (`PLACED_SUCCESS`): [`ep02_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep02_c1_after_place.png)
 
-### 5.2 Typical Failure Case 1
+#### Case B: Multi-Modal Recovery Coverage (`STILL_HOLDING`, `WRONG_OBJECT` + Wrist Servo, and Physics Stress)
+- **Place-Stage `STILL_HOLDING` Recovery (`G1` Ep 01, `seed=0`, Demo `CH 03: 00:50.4–01:12.1`)**: After grasping (`0.042 m`) and lowering into the basket, `verify_place` detected fingers still clamped on the can (`STILL_HOLDING`), triggering `place_still_holding` goal re-grounding (`[81.0, 53.0]`) plus lower/longer release retry to achieve `PLACED_SUCCESS` ([`ep_01_seed0.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_01_seed0.jsonl), [`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep01_c1_after_place.png)).
+- **Wrong-Object Recovery & Wrist Servo (`G5` Ep 03, `seed=2`, Demo `CH 04: 01:15.1–01:45.9`; and `G4` Ep 10, `seed=9`, Demo `CH 05: 01:48.9–02:23.6`)**: In `G5` Ep 03, the perturbed first attempt lifted an adjacent brown bottle (`WRONG_OBJECT`); `REGRASP_AND_REPLACE` released it, re-grounded `[55.0, 70.0]`, and applied `wrist_visual_servo` (`dx=-0.0208 m`) to grasp the can (`0.0629 m`) and place it cleanly ([`ep03_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a1.png) $\to$ [`ep03_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a2.png) $\to$ [`ep03_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_after_place.png)). Under `0.35x` friction and `2.0x` mass (`G4` Ep 10), the controller recovered sequentially from both `MISSED_GRASP` and `WRONG_OBJECT` (milk carton) to score `100` ([`ep10_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_grasp_a2.png) $\to$ [`ep10_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_after_place.png)).
 
-- **Episode Reference**: `[TBD: Experiment Group / Episode / Seed / Stage Score / Failure Reason]`
-- **Log Trace & Keyframes**: `[TBD: Summarize ep_XX_seedY.jsonl events and embed keyframes]`
-- **Root Cause**: `[TBD: e.g., rim occlusion near basket, distractor collision, or single-view misjudgment]`
-- **Proposed Improvement**: `[TBD: e.g., local depth-based collision avoidance, multi-angle re-approach, or wrist-servo alignment]`
+### 5.2 Typical Failure Case 1: Single-View False Negative, Mid-Carry Slip & Re-Grasp Exhaustion
 
-### 5.3 Typical Failure Case 2
+- **Episode Reference**: `G3_closed_loop_global_only` / Episode `01` / `seed=0` / Stage Score **`50`** / `12` HL (`1325` Sim) steps / Failure Reason: `MISSED_GRASP` (`max_total_steps=12` cap reached).
+- **Log Trace & Keyframes** ([`ep_01_seed0.jsonl`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_01_seed0.jsonl)):
+  1. **Cycle 1 Attempt 1** ([`ep01_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a1.png)): Despite `+5.5 cm` offset, the can was validly lifted (`sim_lifted=True`, `gripper_width=0.042 m`). Lacking a wrist close-up, third-person perspective overlap with the floor caused a **false-negative `MISSED_GRASP`** verdict, forcing an unnecessary release.
+  2. **Cycle 1 Attempt 2 & Mid-Carry Slip** ([`ep01_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a2.png) $\to$ [`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_after_place.png)): The re-grasp pinched the can edge (`gripper_width=0.0277 m`, `GRASPED`), which slipped mid-transport (`slipped_during_carry=True` caught by the proprioceptive slip guard), yielding `DROPPED_OUTSIDE` and triggering Cycle 2 `REGRASP_AND_REPLACE`.
+  3. **Cycle 2 Misses** ([`ep01_c2_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a1.png)–[`ep01_c2_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a4.png)): After falling into central clutter, grounding oscillated between `[51.0, 64.0]` and `[47.0, 61.5]` (once hitting the `z=0.015 m` floor clamp) and failed 4 consecutive retries (`0.001 m`), terminating cleanly at Step 12.
+- **Root Cause**: Absence of the eye-in-hand camera induced an initial false-negative release; subsequent edge pinching slipped mid-carry into a cluttered foreground zone with noisy surface depth.
+- **Proposed Improvement**: Always pair third-person and wrist cameras (`G1` succeeded cleanly on the same `seed=0`); add a brief lift-and-delta check whenever `gripper_width > 0.025 m` contradicts single-view visual doubt; and fit foreground-only object depth clusters to prevent background table pixels from pulling $z$ down.
 
-- **Episode Reference**: `[TBD: Experiment Group / Episode / Seed / Stage Score / Failure Reason]`
-- **Log Trace & Keyframes**: `[TBD: Summarize ep_XX_seedY.jsonl events and embed keyframes]`
-- **Root Cause**: `[TBD: e.g., high-mass/low-friction grasp slip, VLM grounding drift, or retry-budget exhaustion]`
-- **Proposed Improvement**: `[TBD: e.g., proprioceptive gripper-width slip monitor and adaptive grasp force/retry scheduling]`
+### 5.3 Typical Failure Case 2: Low-Friction Heavy-Mass Slip Combined with Adjacent Distractor Clutter
+
+- **Episode Reference**: `G4_closed_loop_physics_stress` / Episode `03` / `seed=2` / Stage Score **`0`** / `7` HL (`801` Sim) steps / Failure Reason: `MISSED_GRASP` (`max_grasp_retries=3` exhausted under `0.35x` friction & `2.0x` mass).
+- **Log Trace & Keyframes** ([`ep_03_seed2.jsonl`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/ep_03_seed2.jsonl)):
+  1. **Attempts 1–2** ([`ep03_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a1.png), [`ep03_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a2.png)): Attempt 1 missed due to `+5.5 cm` offset; Attempt 2 targeted `[0.1503, 0.0385, 0.0371]` but slipped off the heavy low-friction cylinder (`0.001 m`).
+  2. **Attempt 3 Wrong-Object Grasp** ([`ep03_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a3.png)): Anti-stuck exploration applied `[+0.012, 0.0, -0.008]` (`[0.1579, 0.0349, 0.0284]`), accidentally lifting the neighboring brown bottle; dual-view VLM correctly flagged **`WRONG_OBJECT`** and triggered `REGRASP_AND_REPLACE`.
+  3. **Attempt 4 Reverse Overshoot** ([`ep03_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep03_c1_grasp_a4.png)): Reverse exploration `[-0.012, 0.0, -0.008]` shifted $x$ to `0.1327 m`, overshooting the can center (`0.001 m`) and exhausting the retry cap.
+- **Root Cause**: Reduced friction (`0.35x`) and doubled mass (`2.0x`) shrink the feasible grasp-centering margin; fixed-magnitude blind exploration (`±1.2 cm`) near an adjacent bottle either clips the distractor or overshoots in the opposite direction.
+- **Proposed Improvement**: Adapt descent speed and finger-closing dwell time for heavy slippery loads, and constrain anti-stuck exploration inside the target object's local RGB-D elevation peak so offsets stay on-target rather than drifting onto neighboring distractors.
+
+### 5.4 Summary of Remaining Two Closed-Loop Failures (`G3` Ep 13 & `G5` Ep 13)
+
+Accounting for all 4 failures across the 60 closed-loop episodes (`G1`/`G3`/`G4`/`G5`), both remaining failures occurred on `seed=12`:
+- **`G3` Ep 13 (`global_only`, score `0`, [`ep_13_seed12.jsonl`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_13_seed12.jsonl))**: Without wrist imagery, the VLM hallucinated **`WRONG_OBJECT`** on Attempts 2 and 4 despite `gripper_width=0.001 m` due to visual overlap with a background red carton ([`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a2.png), [`ep13_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a4.png)); adding the wrist view resolved `seed=12` in both `G1` and `G4`.
+- **`G5` Ep 13 (`wrist_servo`, score `0`, [`ep_13_seed12.jsonl`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/ep_13_seed12.jsonl))**: Global RGB-D accurately located the can at `x ≈ 0.152 m` across Attempts 2–4 (matching `G1` Ep 13's successful grasp), but fixed optical-axis parallax at the `z=0.24 m` hover height caused `wrist_visual_servo` to repeatedly shift `-X` by `-0.040 / -0.011 / -0.019 m`, overriding both global grounding and anti-stuck exploration ([`ep13_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a2.png)–[`ep13_c1_grasp_a4.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep13_c1_grasp_a4.png)). Calibrating the true gripper-center pixel $(u_0, v_0)$ at hover height (rather than assuming `(50, 50)`) directly eliminates this systematic bias.
 
 ---
 

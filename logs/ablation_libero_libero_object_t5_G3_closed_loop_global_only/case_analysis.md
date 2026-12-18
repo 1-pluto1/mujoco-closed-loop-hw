@@ -1,0 +1,71 @@
+# Case Analysis: `ablation_libero_libero_object_t5_G3_closed_loop_global_only`
+
+## 1. 抓空后自动重抓成功候选（用于 2~3 分钟录屏）
+
+- **Ep 02 (seed=1)**: score=100, steps=4, rec=1/1, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_02_seed1.jsonl`
+  - step 0 `visual_grounding`: target=`red-and-green tomato sauce can` xy=[54, 47], goal=`woven basket with white liner` xy=[80, 52]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air and lifted without the tomato sauce can, which is still visibly on the table.
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[54.0, 47.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The correct target object (red-and-green tomato sauce can) is clearly lifted in the air and held by the gripper, conf...
+  - step 4 `verify_place` (cycle 1): **PLACED_SUCCESS** — The tomato sauce can is resting inside the basket and no longer held by the open gripper.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep02_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep02_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep02_c1_grasp_a2.png`
+- **Ep 03 (seed=2)**: score=100, steps=4, rec=1/1, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_03_seed2.jsonl`
+  - step 0 `visual_grounding`: target=`tomato sauce can with red label` xy=[54, 66], goal=`woven basket with white liner` xy=[82, 55]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **WRONG_OBJECT** — The gripper is holding the wrong object (a brown bottle) instead of the target tomato sauce can, which is still on th...
+  - step 2 `recovery_action` (attempt 1): `REGRASP_AND_REPLACE` refined_xy=[54.0, 65.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The target tomato sauce can is securely held in the gripper and visibly lifted in the air off the table.
+  - step 4 `verify_place` (cycle 1): **PLACED_SUCCESS** — The tomato sauce can is clearly inside the woven basket and released by the gripper.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep03_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep03_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep03_c1_grasp_a2.png`
+- **Ep 04 (seed=3)**: score=100, steps=4, rec=1/1, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_04_seed3.jsonl`
+  - step 0 `visual_grounding`: target=`red tomato sauce can at left` xy=[25, 49], goal=`woven basket on the right` xy=[83, 54]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air and lifted nothing; the tomato sauce can is still sitting on the table.
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[25.0, 50.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The target red tomato sauce can is clearly grasped between the gripper fingers and lifted off the surface.
+  - step 4 `verify_place` (cycle 1): **PLACED_SUCCESS** — The target can has been successfully released inside the woven basket and the gripper has opened and lifted clear.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep04_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep04_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep04_c1_grasp_a2.png`
+- **Ep 05 (seed=4)**: score=100, steps=8, rec=1/3, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_05_seed4.jsonl`
+  - step 0 `visual_grounding`: target=`tomato sauce can` xy=[38, 59], goal=`woven basket with white liner` xy=[80, 53]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air and is not holding the tomato sauce can, which remains on the table.
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[38.0, 59.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air and lifted without holding the tomato sauce can, which is still resting on the table.
+  - step 4 `recovery_action` (attempt 2): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[37.3, 60.0]
+  - step 5 `verify_grasp` (attempt 3, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air (opening ~0.001 m) and the tomato sauce can is still on the table, so the grasp misse...
+  - step 6 `recovery_action` (attempt 3): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[36.5, 62.5]
+  - step 7 `verify_grasp` (attempt 4, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The target tomato sauce can is visibly held securely between the gripper fingers and lifted clear of the table.
+  - step 8 `verify_place` (cycle 1): **PLACED_SUCCESS** — The tomato sauce can is clearly inside the goal container and has been released by the gripper.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep05_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep05_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep05_c1_grasp_a2.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep05_c1_grasp_a3.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep05_c1_grasp_a4.png`
+- **Ep 06 (seed=5)**: score=100, steps=4, rec=1/1, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_06_seed5.jsonl`
+  - step 0 `visual_grounding`: target=`red and green tomato sauce can` xy=[25, 61], goal=`woven basket with white liner` xy=[80, 54]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **MISSED_GRASP** — Gripper closed to nearly 0.001 m on empty air and lifted; the tomato sauce can is clearly still resting on the table,...
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[25.0, 62.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The correct target object (red and green tomato sauce can) is clearly lifted in the air and held between the gripper ...
+  - step 4 `verify_place` (cycle 1): **PLACED_SUCCESS** — The tomato sauce can has been successfully placed inside the woven basket and is resting within the goal container.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep06_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep06_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep06_c1_grasp_a2.png`
+
+## 2. 典型失败案例（报告至少分析 2 个）
+
+- **Ep 01 (seed=0)**: score=50, steps=12, reason=`MISSED_GRASP`, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_01_seed0.jsonl`
+  - step 0 `visual_grounding`: target=`tomato sauce can near lower center` xy=[52, 68], goal=`woven basket on the right` xy=[81, 54]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=True): **MISSED_GRASP** — The target can is not clearly lifted between the gripper fingers; the gripper appears empty or failed to maintain a g...
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[54.0, 67.0]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=True): **GRASPED** — The target tomato sauce can is clearly gripped and lifted in the air by the gripper; the partial finger opening match...
+  - step 4 `verify_place` (cycle 1): **DROPPED_OUTSIDE** — The tomato sauce can is still on the floor outside the empty basket and is not held by the gripper, meaning the place...
+  - step 5 `recovery_action` (attempt 1): `REGRASP_AND_REPLACE` refined_xy=[51.0, 64.0]
+  - step 6 `verify_grasp` (attempt 1, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air (0.0010 m opening) and holds no object; the tomato sauce can is still on the table.
+  - step 7 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[50.0, 62.0]
+  - step 8 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper fingers are closed on empty air at 0.001 m opening, and the target tomato sauce can is still resting on t...
+  - step 9 `recovery_action` (attempt 2): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[47.0, 61.5]
+  - step 10 `verify_grasp` (attempt 3, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air and lifted away while the tomato sauce can is still resting on the table, so the gras...
+  - step 11 `recovery_action` (attempt 3): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[49.0, 64.0]
+  - step 12 `verify_grasp` (attempt 4, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper finger opening is 0.0010 m (fully closed on empty air), and the tomato sauce can is visibly still on the ...
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_after_place.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c1_grasp_a2.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a2.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a3.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep01_c2_grasp_a4.png`
+- **Ep 13 (seed=12)**: score=0, steps=7, reason=`WRONG_OBJECT`, log=`logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/ep_13_seed12.jsonl`
+  - step 0 `visual_grounding`: target=`red and green tomato sauce can` xy=[52, 67], goal=`woven basket` xy=[82, 55]
+  - step 1 `verify_grasp` (attempt 1, offset=[0.055, 0.0], sim_lifted=False): **MISSED_GRASP** — The target tomato sauce can remains on the table and the nearly closed gripper did not secure it, indicating a missed...
+  - step 2 `recovery_action` (attempt 1): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[52.5, 67.5]
+  - step 3 `verify_grasp` (attempt 2, offset=[0.0, 0.0], sim_lifted=False): **WRONG_OBJECT** — The gripper is holding the wrong red object instead of the target red and green tomato sauce can, which is still rest...
+  - step 4 `recovery_action` (attempt 2): `REGRASP_AND_REPLACE` refined_xy=[54.5, 47.0]
+  - step 5 `verify_grasp` (attempt 3, offset=[0.0, 0.0], sim_lifted=False): **MISSED_GRASP** — The gripper closed on empty air (0.0010 m opening) and lifted without securing the target, while the tomato sauce can...
+  - step 6 `recovery_action` (attempt 3): `OPEN_LIFT_REALIGN_RETRY` refined_xy=[52.0, 66.0]
+  - step 7 `verify_grasp` (attempt 4, offset=[0.0, 0.0], sim_lifted=False): **WRONG_OBJECT** — The gripper is holding a different red object, while the target tomato sauce can remains on the table.
+  - Keyframes: `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a1.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a2.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a3.png`, `logs/ablation_libero_libero_object_t5_G3_closed_loop_global_only/keyframes/ep13_c1_grasp_a4.png`
