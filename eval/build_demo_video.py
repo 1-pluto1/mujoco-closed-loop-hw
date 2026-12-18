@@ -159,6 +159,14 @@ class ClipEventSegment:
     short_label: str
     freeze_sec: float = 0.0
     callout_text: str = ""
+    action_badge: str = ""
+    action_color: Tuple[int, int, int] = ACCENT_CYAN
+    action_narration: str = ""
+    src_start: Optional[int] = None
+    src_end: Optional[int] = None
+    freeze_at_end: bool = True
+    live_score_during: int = 0
+    live_score_at_end: int = 0
 
 
 @dataclass
@@ -184,10 +192,199 @@ def parse_episode_events(log_path: Optional[Path]) -> List[Dict[str, Any]]:
     return events
 
 
-def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, Any]) -> List[ClipEventSegment]:
-    """Map episode JSONL events onto normalized [0, 1] clip intervals with HUD badges & freeze callouts."""
+_HUD_TOP_H = 44
+_HUD_BOT_H = 68
+_HUD_BG_RGB = np.array([18.0, 22.0, 30.0], dtype=np.float32)
+_HUD_BADGE_BG_RGB: Dict[str, Tuple[int, int, int]] = {
+    "PLAN": (24, 58, 98),
+    "GRASP": (30, 58, 138),
+    "WRIST SERVO": (19, 78, 74),
+    "RECOVERY": (124, 45, 18),
+    "PLACE": (49, 46, 129),
+    "SUCCESS": (20, 83, 45),
+    "OPEN-LOOP": (76, 29, 149),
+}
+
+
+def _has_burned_in_hud(frame: np.ndarray) -> bool:
+    """Detect whether a frame contains the 44px top + 68px bottom HUD bars from export_dual_camera_video()."""
+    if frame.ndim != 3 or frame.shape[2] < 3:
+        return False
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    cam_h = h - (_HUD_TOP_H + _HUD_BOT_H)
+    if cam_h < 128 or w != 2 * cam_h:
+        return False
+    top_corner = frame[2:10, w - 18 : w - 6, :3].astype(np.float32).mean(axis=(0, 1))
+    bot_corner = frame[h - 10 : h - 2, w - 18 : w - 6, :3].astype(np.float32).mean(axis=(0, 1))
+    return (
+        float(np.abs(top_corner - _HUD_BG_RGB).mean()) < 22.0
+        and float(np.abs(bot_corner - _HUD_BG_RGB).mean()) < 22.0
+    )
+
+
+def _crop_burned_in_hud(frame: np.ndarray) -> Tuple[np.ndarray, bool]:
+    """Strip burned-in top/bottom HUD strips so compiled video has a single crisp subtitle layer."""
+    if _has_burned_in_hud(frame):
+        h = int(frame.shape[0])
+        return frame[_HUD_TOP_H : h - _HUD_BOT_H, :, :3], True
+    return frame, False
+
+
+def _nearest_hud_badge(rgb: np.ndarray) -> str:
+    best_tag, best_d = "PLAN", 1e9
+    for tag, bg in _HUD_BADGE_BG_RGB.items():
+        d = float(np.abs(rgb.astype(np.float32) - np.array(bg, dtype=np.float32)).mean())
+        if d < best_d:
+            best_d, best_tag = d, tag
+    return best_tag
+
+
+def _fmt_mm_signed(val_m: float) -> str:
+    mm = float(val_m) * 1000.0
+    if abs(mm) < 0.05:
+        return "0.0mm"
+    return f"{mm:+.1f}mm"
+
+
+def _clean_reason(text: str, max_len: int = 110) -> str:
+    clean = " ".join(_ascii_safe(text).split())
+    if len(clean) <= max_len:
+        return clean
+    trimmed = clean[: max_len - 3].rstrip()
+    if " " in trimmed:
+        trimmed = trimmed.rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return trimmed + "..."
+
+
+def _short_event_summary(ev: Dict[str, Any], episode_meta: Dict[str, Any]) -> Tuple[str, Tuple[int, int, int], str, str, float, str, str, Tuple[int, int, int], str, bool]:
+    """Return (verdict_badge, verdict_col, verdict_nar, chip_lbl, freeze_s, callout, act_badge, act_col, act_nar, lifted_now)."""
+    stage = str(ev.get("stage", "event"))
+    verdict = ev.get("vlm_verdict") or {}
+    status = str(verdict.get("status", "")).upper()
+    reason = str(verdict.get("reason", ""))
+    obs = str(verdict.get("observation", ""))
+    sim_lifted = bool(ev.get("sim_lifted", False))
+    gw = ev.get("gripper_width")
+    gw_val = float(gw) if gw is not None else None
+    gw_note = f"gripper={gw_val:.3f}m" if gw_val is not None else ""
+
+    if stage in ("visual_grounding", "plan"):
+        plan = ev.get("plan") or {}
+        tgt = plan.get("target_name") or plan.get("target_object") or "tomato sauce"
+        goal = plan.get("goal_name") or plan.get("goal_container") or "basket"
+        nar = f"Initial VLM grounding locates '{tgt}' & '{goal}' from gridded global RGB + depth."
+        return ("[GROUNDING]", ACCENT_CYAN, nar, "Ground", 0.7, "", "[GROUNDING]", ACCENT_CYAN, nar, False)
+
+    if stage == "verify_grasp":
+        att = int(ev.get("attempt", 1))
+        offset = ev.get("offset_xy") or [0.0, 0.0]
+        has_off = abs(float(offset[0])) > 1e-4 or abs(float(offset[1])) > 1e-4
+        off_str = f" ({_fmt_mm_signed(float(offset[0]))} X 1st-grasp offset)" if has_off else ""
+        act_badge = f"[GRASP #{att}]"
+        act_col = ACCENT_AMBER if has_off else ACCENT_CYAN
+        if has_off:
+            act_nar = f"Executing Grasp Attempt #{att}{off_str} toward estimated target position..."
+        else:
+            act_nar = f"Executing Grasp Attempt #{att} toward re-grounded target position..."
+
+        if status == "MISSED_GRASP":
+            nar = f"Attempt #{att} inspection: VLM detects MISSED_GRASP ({gw_note or 'empty'}, target still on table) -> triggering recovery."
+            return (
+                "[VLM: MISSED_GRASP]",
+                ACCENT_CORAL,
+                nar,
+                f"Miss#{att}",
+                1.3,
+                "",
+                act_badge,
+                act_col,
+                act_nar,
+                False,
+            )
+        if status == "WRONG_OBJECT":
+            if gw_val is not None and gw_val >= 0.015:
+                detail = f"{gw_note}, distractor lifted"
+                if "milk" in (reason + " " + obs).lower() or "carton" in (reason + " " + obs).lower():
+                    detail = f"{gw_note}, milk carton lifted"
+                nar = f"Attempt #{att} inspection: VLM detects WRONG_OBJECT ({detail}) -> releasing & re-grounding."
+            else:
+                nar = f"Attempt #{att} inspection: target lift failed ({gw_note or '0.001m'}); VLM flags WRONG_OBJECT -> triggering recovery."
+            return (
+                "[VLM: WRONG_OBJECT]",
+                ACCENT_CORAL,
+                nar,
+                f"Wrong#{att}",
+                1.4,
+                "",
+                act_badge,
+                act_col,
+                act_nar,
+                False,
+            )
+        if status == "MISALIGNED":
+            nar = f"Attempt #{att} inspection: VLM detects MISALIGNED ({gw_note}) -> resetting & re-grounding."
+            return ("[VLM: MISALIGNED]", ACCENT_CORAL, nar, f"Misal#{att}", 1.3, "", act_badge, act_col, act_nar, False)
+        if status == "GRASPED":
+            nar = f"Attempt #{att} inspection: VLM confirms GRASPED ({gw_note or 'held'}, target lifted) -> carrying to basket."
+            return ("[VLM: GRASPED]", ACCENT_GREEN, nar, f"Grasp#{att}", 0.8, "", act_badge, act_col, act_nar, True)
+        nar = f"Attempt #{att} inspection: {status or 'CHECK'} ({gw_note}). {_clean_reason(reason, 72)}"
+        return (f"[GRASP: {status or 'CHECK'}]", ACCENT_AMBER, nar, f"Chk#{att}", 0.6, "", act_badge, act_col, act_nar, sim_lifted)
+
+    if stage == "recovery_action":
+        att = int(ev.get("attempt", ev.get("cycle", 1)))
+        phase = str(ev.get("phase", "grasp_recovery"))
+        ref_xy = ev.get("refined_target_xy_norm")
+        ref_goal = ev.get("refined_goal_xy_norm")
+        if phase == "place_still_holding":
+            g_note = f" at [{ref_goal[0]:.0f}, {ref_goal[1]:.0f}]" if ref_goal else ""
+            nar = f"Place recovery: re-grounding basket{g_note} for lower release & extended open hold."
+            return ("[PLACE RECOVERY]", ACCENT_MAGENTA, nar, "PlaceRec", 0.7, "", "[PLACE RECOVERY]", ACCENT_MAGENTA, nar, False)
+        ref_note = f" -> re-grounded target at grid [{ref_xy[0]:.0f}, {ref_xy[1]:.0f}]" if ref_xy else ""
+        nar = f"Recovery #{att}: opening gripper, lifting to safe clearance{ref_note}."
+        return ("[RECOVERY]", ACCENT_MAGENTA, nar, f"Rec#{att}", 0.7, "", "[RECOVERY]", ACCENT_MAGENTA, nar, False)
+
+    if stage == "wrist_visual_servo":
+        delta = ev.get("delta_world_xy") or [0.0, 0.0]
+        dx_s = _fmt_mm_signed(float(delta[0]))
+        dy_s = _fmt_mm_signed(float(delta[1]))
+        nar = f"Eye-in-hand wrist servo aligns target: refining XY by ({dx_s}, {dy_s}) before descent."
+        return ("[WRIST SERVO]", ACCENT_CYAN, nar, "Servo", 0.9, "", "[WRIST SERVO]", ACCENT_CYAN, nar, False)
+
+    if stage == "verify_place":
+        cyc = int(ev.get("cycle", 1))
+        act_badge = "[TRANSPORT & PLACE]"
+        act_nar = "Carrying target over obstacles (z >= 0.30m), lowering into basket and releasing..."
+        if status == "PLACED_SUCCESS":
+            nar = f"After-place dual-view check confirms PLACED_SUCCESS inside basket with open gripper (Final Score: 100/100)."
+            return ("[PLACED_SUCCESS]", ACCENT_GREEN, nar, "Placed", 1.5, "", act_badge, ACCENT_CYAN, act_nar, True)
+        if status == "STILL_HOLDING":
+            nar = f"Cycle #{cyc} check: VLM flags STILL_HOLDING -> invoking lower-release retry."
+            return ("[VLM: STILL_HOLDING]", ACCENT_CORAL, nar, "Hold", 1.2, "", act_badge, ACCENT_CYAN, act_nar, False)
+        nar = f"Cycle #{cyc} check: VLM detects {status or 'PLACE_FAIL'} -> initiating re-grasp cycle."
+        return (f"[VLM: {status or 'PLACE_FAIL'}]", ACCENT_CORAL, nar, "Drop", 1.3, "", act_badge, ACCENT_CYAN, act_nar, False)
+
+    if stage == "after_grasp_open_loop":
+        lifted = bool(ev.get("sim_lifted", False))
+        off = ev.get("offset_xy") or [0.0, 0.0]
+        off_s = f" ({_fmt_mm_signed(float(off[0]))} X offset)" if abs(float(off[0])) > 1e-4 else ""
+        act_nar = f"Initial grounding done once; blind Attempt #1{off_s} executes with no post-grasp check..."
+        ver_nar = f"No post-grasp inspection: gripper lifted empty (sim_lifted={lifted}), yet open-loop proceeds blindly."
+        return ("[NO INSPECTION]", ACCENT_AMBER, ver_nar, "BlindGrasp", 1.1, "", "[OPEN-LOOP GRASP]", ACCENT_AMBER, act_nar, lifted)
+
+    nar = f"Stage '{stage}': {_clean_reason(reason or str(ev.get('action', '')), 90)}".strip()
+    return (f"[{stage.upper()}]", ACCENT_CYAN, nar, stage[:8], 0.0, "", f"[{stage.upper()}]", ACCENT_CYAN, nar, False)
+
+
+def build_event_segments(
+    events: List[Dict[str, Any]],
+    episode_meta: Dict[str, Any],
+    hud_runs: Optional[List[Tuple[str, int, int]]] = None,
+    n_src_frames: int = 0,
+) -> List[ClipEventSegment]:
+    """Map episode JSONL events onto exact source-frame runs (when HUD detected) or normalized intervals."""
     if not events:
         mode = str(episode_meta.get("mode", "closed_loop")).upper()
+        final_score = int(episode_meta.get("stage_score") or 0)
         return [
             ClipEventSegment(
                 t_start=0.0,
@@ -196,122 +393,147 @@ def build_event_segments(events: List[Dict[str, Any]], episode_meta: Dict[str, A
                 badge_color=ACCENT_CYAN,
                 narration="Autonomous RGB-D tabletop manipulation rollout.",
                 short_label="Rollout",
+                live_score_during=0,
+                live_score_at_end=final_score,
             )
         ]
 
-    weights: List[float] = []
-    specs: List[Tuple[str, Tuple[int, int, int], str, str, float, str]] = []
-    for ev in events:
-        stage = ev.get("stage", "event")
-        verdict = ev.get("vlm_verdict") or {}
-        status = str(verdict.get("status", ""))
-        reason = str(verdict.get("reason", ""))
-        obs = str(verdict.get("observation", ""))
+    final_score = int(episode_meta.get("stage_score") or 0)
+    is_open_loop = str(episode_meta.get("mode", "")).lower() == "open_loop" or any(
+        ev.get("stage") == "after_grasp_open_loop" for ev in events
+    )
 
-        if stage in ("visual_grounding", "plan"):
-            plan = ev.get("plan") or {}
-            tgt = plan.get("target_name") or plan.get("target_object") or "target object"
-            goal = plan.get("goal_name") or plan.get("goal_container") or "goal basket"
-            nar = f"VLM grounds target '{tgt}' and goal '{goal}' from calibrated RGB-D view."
-            specs.append(("[GROUNDING]", ACCENT_CYAN, nar, "Ground", 0.0, ""))
+    # Exact frame-synchronized open-loop timeline (2 physical phases: Blind Grasp + Blind Transport/Release)
+    if is_open_loop and hud_runs and len(hud_runs) >= 3 and n_src_frames > 2:
+        grasp_end = hud_runs[1][2]
+        place_start = hud_runs[2][1]
+        place_end = n_src_frames - 1
+        og_ev = next((e for e in events if e.get("stage") == "after_grasp_open_loop"), events[-1])
+        lifted = bool(og_ev.get("sim_lifted", False))
+        off = og_ev.get("offset_xy") or episode_meta.get("first_grasp_offset_xy") or [0.0, 0.0]
+        off_s = f" ({_fmt_mm_signed(float(off[0]))} X offset)" if abs(float(off[0])) > 1e-4 else ""
+        score_after_grasp = 50 if lifted else 0
+        fail_lbl = "FAILED: 0/100" if final_score == 0 else f"FINAL: {final_score}/100"
+        fail_col = ACCENT_GREEN if final_score >= 100 else (ACCENT_AMBER if final_score >= 50 else ACCENT_CORAL)
+        return [
+            ClipEventSegment(
+                t_start=0.0,
+                t_end=grasp_end / max(1, n_src_frames - 1),
+                badge="[NO INSPECTION]",
+                badge_color=ACCENT_AMBER,
+                narration=f"No post-grasp VLM check: empty gripper lifted (sim_lifted={lifted}); open-loop proceeds blindly.",
+                short_label="BlindGrasp",
+                freeze_sec=1.1,
+                action_badge="[OPEN-LOOP GRASP]",
+                action_color=ACCENT_AMBER,
+                action_narration=f"Initial VLM grounding runs once; blind Attempt #1{off_s} executes without verification...",
+                src_start=0,
+                src_end=grasp_end,
+                freeze_at_end=True,
+                live_score_during=0,
+                live_score_at_end=score_after_grasp,
+            ),
+            ClipEventSegment(
+                t_start=place_start / max(1, n_src_frames - 1),
+                t_end=1.0,
+                badge=f"[{fail_lbl}]",
+                badge_color=fail_col,
+                narration=f"Open-loop blindly carries empty gripper to basket & releases with no recovery (Final Score: {final_score}/100).",
+                short_label="BlindPlace",
+                freeze_sec=1.4,
+                action_badge="[OPEN-LOOP PLACE]",
+                action_color=ACCENT_CORAL,
+                action_narration="Blindly transporting empty gripper to basket and releasing (no recovery loop)...",
+                src_start=place_start,
+                src_end=place_end,
+                freeze_at_end=True,
+                live_score_during=score_after_grasp,
+                live_score_at_end=final_score,
+            ),
+        ]
+
+    # Build event descriptors and track progressive stage score (0 -> 50 -> 100)
+    raw_items = [_short_event_summary(ev, episode_meta) for ev in events]
+    weights: List[float] = []
+    for ev in events:
+        st = str(ev.get("stage", ""))
+        if st in ("visual_grounding", "plan"):
             weights.append(0.45)
-        elif stage == "verify_grasp":
-            att = ev.get("attempt", 1)
-            offset = ev.get("offset_xy", [0.0, 0.0])
-            off_note = f" (perturbed dx={offset[0]:+.3f}m)" if offset and (abs(offset[0]) > 1e-4 or abs(offset[1]) > 1e-4) else ""
-            if status in ("MISSED_GRASP", "WRONG_OBJECT", "MISALIGNED"):
-                nar = f"Attempt #{att}{off_note}: VLM detects {status}. {reason or obs}"
-                specs.append(
-                    (
-                        f"[VLM: {status}]",
-                        ACCENT_CORAL,
-                        nar,
-                        f"Miss#{att}",
-                        1.4,
-                        f"VLM DETECTED {status} -> Triggering Recovery",
-                    )
-                )
-            elif status == "GRASPED":
-                nar = f"Attempt #{att}: VLM confirms GRASPED securely between fingers. {reason or obs}"
-                specs.append(("[VLM: GRASPED]", ACCENT_GREEN, nar, f"Grasp#{att}", 0.0, ""))
-            else:
-                nar = f"Attempt #{att}: VLM grasp check -> {status}. {reason}"
-                specs.append((f"[GRASP: {status or 'CHECK'}]", ACCENT_AMBER, nar, f"Check#{att}", 0.0, ""))
-            weights.append(4.2 if int(att) == 1 else 3.4)
-        elif stage == "recovery_action":
-            att = ev.get("attempt", ev.get("cycle", 1))
-            act = ev.get("action", "OPEN_LIFT_REALIGN_RETRY")
-            ref_xy = ev.get("refined_target_xy_norm")
-            ref_note = f" -> re-grounded target at {ref_xy}" if ref_xy else ""
-            nar = f"Recovery #{att}: executing {act}{ref_note} with safe clearance lift."
-            specs.append(("[RECOVERY LOOP]", ACCENT_MAGENTA, nar, "Recover", 1.1, f"RECOVERY: {act}"))
+        elif st == "verify_grasp":
+            weights.append(4.2 if int(ev.get("attempt", 1)) == 1 else 3.4)
+        elif st == "recovery_action":
             weights.append(1.3)
-        elif stage == "wrist_visual_servo":
-            delta = ev.get("delta_world_xy") or [0.0, 0.0]
-            servo_reason = str((ev.get("servo") or {}).get("reason", ""))
-            nar = (
-                f"Eye-in-hand wrist servo refines XY by ({delta[0]:+.3f}, {delta[1]:+.3f})m."
-                + (f" {servo_reason}" if servo_reason else "")
-            )
-            specs.append(("[WRIST SERVO]", ACCENT_CYAN, nar, "Servo", 0.0, ""))
+        elif st == "wrist_visual_servo":
             weights.append(0.85)
-        elif stage == "verify_place":
-            cyc = ev.get("cycle", 1)
-            if status == "PLACED_SUCCESS":
-                nar = f"Cycle #{cyc}: VLM confirms PLACED_SUCCESS inside basket! {reason or obs}"
-                specs.append(
-                    (
-                        "[PLACED_SUCCESS]",
-                        ACCENT_GREEN,
-                        nar,
-                        "Placed",
-                        1.4,
-                        "TASK VERIFIED: PLACED_SUCCESS (100/100)",
-                    )
-                )
-            else:
-                nar = f"Cycle #{cyc}: VLM detects {status}! {reason or obs}"
-                specs.append(
-                    (
-                        f"[VLM: {status}]",
-                        ACCENT_CORAL,
-                        nar,
-                        "PlaceFail",
-                        1.5,
-                        f"VLM DETECTED {status} -> Re-grasp Cycle",
-                    )
-                )
+        elif st == "verify_place":
             weights.append(2.8)
-        elif stage == "after_grasp_open_loop":
-            lifted = ev.get("sim_lifted", False)
-            nar = f"Open-loop grasp check (no VLM recovery): sim_lifted={lifted}."
-            specs.append(("[OPEN-LOOP]", ACCENT_AMBER, nar, "OpenLoop", 1.2, "OPEN-LOOP: No Recovery Loop"))
+        elif st == "after_grasp_open_loop":
             weights.append(3.6)
         else:
-            nar = f"Stage '{stage}': {reason or ev.get('action', '')}".strip()
-            specs.append((f"[{stage.upper()}]", ACCENT_CYAN, nar, stage[:8], 0.0, ""))
             weights.append(1.4)
+
+    # Check 1-to-1 exact alignment between HUD runs and JSONL events
+    use_exact_runs = (
+        hud_runs is not None
+        and n_src_frames > 1
+        and len(hud_runs) == len(events)
+        and hud_runs[0][1] == 0
+        and hud_runs[-1][2] == n_src_frames - 1
+    )
 
     total_w = sum(weights) or 1.0
     segments: List[ClipEventSegment] = []
-    cur = 0.0
-    for (badge, color, nar, short_lbl, freeze_s, callout), w in zip(specs, weights):
-        nxt = min(1.0, cur + w / total_w)
+    cur_t = 0.0
+    cur_score = 0
+    for idx, ((badge, col, nar, chip, freeze_s, callout, act_b, act_c, act_nar, lifted_now), ev, w) in enumerate(
+        zip(raw_items, events, weights)
+    ):
+        stage = str(ev.get("stage", ""))
+        status = str((ev.get("vlm_verdict") or {}).get("status", "")).upper()
+        score_during = cur_score
+        score_end = cur_score
+        if stage == "verify_grasp" and (lifted_now or status == "GRASPED"):
+            score_end = max(score_end, 50)
+        elif stage == "verify_place" and status == "PLACED_SUCCESS":
+            score_end = max(score_end, final_score if final_score >= 100 else 100)
+        elif stage == "after_grasp_open_loop" and lifted_now:
+            score_end = max(score_end, 50)
+
+        if use_exact_runs and hud_runs is not None:
+            _, s_f, e_f = hud_runs[idx]
+            t0 = s_f / max(1, n_src_frames - 1)
+            t1 = e_f / max(1, n_src_frames - 1)
+        else:
+            s_f, e_f = None, None
+            t0 = cur_t
+            t1 = min(1.0, cur_t + w / total_w)
+            cur_t = t1
+
         segments.append(
             ClipEventSegment(
-                t_start=cur,
-                t_end=nxt,
+                t_start=t0,
+                t_end=t1,
                 badge=badge,
-                badge_color=color,
+                badge_color=col,
                 narration=nar,
-                short_label=short_lbl,
+                short_label=chip,
                 freeze_sec=freeze_s,
                 callout_text=callout,
+                action_badge=act_b,
+                action_color=act_c,
+                action_narration=act_nar,
+                src_start=s_f,
+                src_end=e_f,
+                freeze_at_end=True,
+                live_score_during=score_during,
+                live_score_at_end=score_end,
             )
         )
-        cur = nxt
+        cur_score = score_end
+
     if segments:
         segments[-1].t_end = 1.0
+        segments[-1].live_score_at_end = final_score
     return segments
 
 
@@ -479,7 +701,7 @@ def render_title_card(
     f_box_t = load_font(20)
     f_box_s = load_font(16)
 
-    _draw_pill(draw, (64, 52), "EMBODIED AI COURSE PROJECT  |  LIBERO & ROBOTWIN 2.0", f_badge, ACCENT_CYAN)
+    _draw_pill(draw, (64, 52), "EMBODIED AI COURSE PROJECT  |  LIBERO (MUJOCO / ROBOSUITE)", f_badge, ACCENT_CYAN)
 
     draw.text((64, 110), _ascii_safe(title), font=f_title, fill=TEXT_PRIMARY)
     draw.text((64, 172), _ascii_safe(subtitle), font=f_sub, fill=TEXT_SECONDARY)
@@ -487,10 +709,10 @@ def render_title_card(
     # Pipeline diagram
     draw.text((64, 240), "CLOSED-LOOP ARCHITECTURE PIPELINE", font=f_sec, fill=ACCENT_CYAN)
     stages = [
-        ("1. RGB-D Dual Cam", "Global + Wrist Views", "Calibrated Intrinsics/Depth", ACCENT_CYAN),
-        ("2. VLM Inspection", "Zero-GT Grounding", "Grasp & Place Verdicts", ACCENT_MAGENTA),
-        ("3. OSC/IK Motion", "Clearance Primitives", "Approach, Grasp, Place", ACCENT_AMBER),
-        ("4. Recovery Loop", "Self-Correction", "Re-ground & Retry", ACCENT_GREEN),
+        ("1. Global RGB-D", "Third-Person + Wrist RGB", "Calibrated K, T_w_c Depth", ACCENT_CYAN),
+        ("2. VLM Verification", "Zero-GT 2D Grounding", "Grasp/Place & Gripper Cue", ACCENT_MAGENTA),
+        ("3. OSC_POSE Skills", "Clearance Primitives", "Approach, Grasp, Place", ACCENT_AMBER),
+        ("4. Recovery Loop", "Self-Correction FSM", "Reset, Re-ground & Caps", ACCENT_GREEN),
     ]
     box_w, box_h = 262, 146
     start_x, box_y, gap = 64, 282, 34
@@ -515,9 +737,9 @@ def render_title_card(
     draw.rounded_rectangle((64, ov_y0, width - 64, ov_y1), radius=12, fill=BG_PANEL, outline=BORDER_SUBTLE, width=2)
     draw.text((88, ov_y0 + 20), "EVALUATION & PERTURBATION BENCHMARK", font=f_sec, fill=ACCENT_GREEN)
     bullets = [
-        "- Task: Multi-object tabletop pick-and-place with distractor rejection & stage scoring (50 = target lift, 100 = placed)",
-        "- Perturbations: Per-episode object shuffling, +5.5cm first-grasp offset, seeded IK noise, 0.35x friction / 2.0x mass",
-        "- Ablations: Closed-Loop Dual-Cam vs Open-Loop vs Global-Only vs Physics Stress vs Wrist Visual Servoing",
+        "- Task: LIBERO libero_object Task 5 (1 target + 5 distractors + basket); scoring: 50 = target lift >4.5cm, 100 = task success",
+        "- Perturbations: Collision-free shuffling & +55mm 1st-grasp X offset (all groups); 0.35x friction & 2.0x mass (G4 stress)",
+        "- Ablations (15 eps/group): Dual-Cam Closed-Loop vs Open-Loop vs Global-Only vs Physics Stress vs Wrist Visual Servo",
     ]
     for j, b in enumerate(bullets):
         draw.text((88, ov_y0 + 58 + j * 38), _ascii_safe(b), font=f_box_s, fill=TEXT_PRIMARY)
@@ -547,34 +769,38 @@ def render_chapter_card(
     score = meta.get("stage_score")
     if score is not None:
         sc_col = ACCENT_GREEN if int(score) >= 100 else (ACCENT_AMBER if int(score) >= 50 else ACCENT_CORAL)
-        _draw_pill(draw, (width - 260, 64), f"STAGE SCORE: {score}/100", f_badge, sc_col)
+        _draw_pill(draw, (width - 268, 64), f"FINAL SCORE: {score}/100", f_badge, sc_col)
 
     title_lines = _wrap_lines(entry.title, width=54, max_lines=2)
-    y = 132
+    y = 128
     for ln in title_lines:
         draw.text((72, y), ln, font=f_title, fill=TEXT_PRIMARY)
-        y += 46
+        y += 44
 
     sub_text = entry.subtitle or f"Mode: {mode} | Task: {meta.get('task_name', 'libero_object')}"
-    draw.text((72, y + 10), _ascii_safe(sub_text), font=f_sub, fill=TEXT_SECONDARY)
+    sub_fit = _fit_single_line_px(draw, sub_text, f_sub, width - 144)
+    draw.text((72, y + 8), sub_fit, font=f_sub, fill=TEXT_SECONDARY)
 
     # Instruction & metadata strip
     instr = meta.get("instruction", "")
-    box_y0 = 276
-    draw.rounded_rectangle((72, box_y0, width - 72, 642), radius=12, fill=BG_PANEL, outline=BORDER_SUBTLE, width=2)
+    box_y0 = 266
+    draw.rounded_rectangle((72, box_y0, width - 72, 664), radius=12, fill=BG_PANEL, outline=BORDER_SUBTLE, width=2)
     if instr:
-        draw.text((98, box_y0 + 22), _ascii_safe(f'Instruction: "{instr}"'), font=f_sec, fill=ACCENT_AMBER)
+        draw.text((98, box_y0 + 20), _ascii_safe(f'Instruction: "{instr}"'), font=f_sec, fill=ACCENT_AMBER)
 
-    draw.text((98, box_y0 + 62), "KEY EPISODE TIMELINE", font=f_sec, fill=ACCENT_CYAN)
-    row_y = box_y0 + 96
+    draw.text((98, box_y0 + 56), "KEY EPISODE TIMELINE", font=f_sec, fill=ACCENT_CYAN)
+    vis_segs = segments[:7]
+    row_step = 39 if len(vis_segs) >= 7 else 44
+    f_step_row = load_font(16 if len(vis_segs) >= 7 else 18)
+    row_y = box_y0 + 88
     max_text_right = width - 96
-    for seg in segments[:6]:
-        x_after = _draw_pill(draw, (98, row_y), seg.badge, load_font(14), seg.badge_color, pad_x=10, pad_y=4)
+    for seg in vis_segs:
+        x_after = _draw_pill(draw, (98, row_y), seg.badge, load_font(13 if len(vis_segs) >= 7 else 14), seg.badge_color, pad_x=10, pad_y=4)
         avail_px = max(200, max_text_right - (x_after + 14))
-        line_txt = _fit_single_line_px(draw, seg.narration, f_step, avail_px)
+        line_txt = _fit_single_line_px(draw, seg.narration, f_step_row, avail_px)
         if line_txt:
-            draw.text((x_after + 14, row_y + 2), line_txt, font=f_step, fill=TEXT_PRIMARY)
-        row_y += 43
+            draw.text((x_after + 14, row_y + 3), line_txt, font=f_step_row, fill=TEXT_PRIMARY)
+        row_y += row_step
 
     return im
 
@@ -594,91 +820,123 @@ def render_annotated_frame(
     im = Image.new("RGB", (width, height), BG_DARK)
     draw = ImageDraw.Draw(im)
 
-    header_h = 62
-    footer_h = 144
+    header_h = 58
+    footer_h = 138
     vp_y0 = header_h
     vp_y1 = height - footer_h
     vp_h = vp_y1 - vp_y0
 
-    # Top header bar
+    # Top header bar (single unified metadata layer — no duplicate HUD)
     draw.rectangle((0, 0, width, header_h), fill=BG_HEADER)
     draw.line((0, header_h - 1, width, header_h - 1), fill=BORDER_SUBTLE, width=1)
 
-    f_pill = load_font(15)
-    f_hdr = load_font(18)
+    f_pill = load_font(14)
+    f_hdr = load_font(17)
+    f_cam = load_font(15)
     f_nar = load_font(19)
     f_chip = load_font(13)
 
-    x_end = _draw_pill(draw, (18, 15), entry.chapter_badge or "DEMO CLIP", f_pill, ACCENT_CYAN, pad_x=10, pad_y=5)
+    x_end = _draw_pill(draw, (18, 14), entry.chapter_badge or "DEMO CLIP", f_pill, ACCENT_CYAN, pad_x=10, pad_y=5)
     meta = entry.episode_meta
     ep_i = int(meta.get("episode_idx") or 1)
     seed = int(meta.get("seed") if meta.get("seed") is not None else 0)
-    mode = str(meta.get("mode") or "closed_loop").upper()
+    mode_raw = str(meta.get("mode") or "closed_loop").lower()
+    mode = "CL+SERVO" if bool(meta.get("wrist_servo", False)) and mode_raw == "closed_loop" else mode_raw.upper().replace("_", "-")
     off = meta.get("first_grasp_offset_xy") or [0.0, 0.0]
     fric = float(meta.get("friction_scale") if meta.get("friction_scale") is not None else 1.0)
-    hdr_info = f"Ep {ep_i:02d} (Seed {seed}) | {mode} | Friction {fric}x | Offset ({off[0]:+.3f}, {off[1]:+.3f})m"
-    draw.text((x_end + 16, 20), _ascii_safe(hdr_info), font=f_hdr, fill=TEXT_PRIMARY)
+    mass = float(meta.get("mass_scale") if meta.get("mass_scale") is not None else 1.0)
+    off_part = f" | 1st-Grasp {_fmt_mm_signed(float(off[0]))} X" if abs(float(off[0])) > 1e-4 else ""
+    hdr_info = f"Ep {ep_i:02d} (Seed {seed}) | {mode} | Fric {fric:.2f}x | Mass {mass:.2f}x{off_part}"
 
-    time_str = f"{int(global_time_s // 60):02d}:{int(global_time_s % 60):02d} / {int(total_time_s // 60):02d}:{int(total_time_s % 60):02d}"
-    draw.text((width - 148, 20), time_str, font=f_hdr, fill=TEXT_SECONDARY)
+    tot_round = int(round(total_time_s))
+    cur_sec = min(tot_round, int(global_time_s))
+    time_str = f"{cur_sec // 60:02d}:{cur_sec % 60:02d} / {tot_round // 60:02d}:{tot_round % 60:02d}"
+    time_x = width - 142
+    draw.text((time_x, 19), time_str, font=f_hdr, fill=TEXT_SECONDARY)
 
-    score = meta.get("stage_score")
-    if score is not None:
-        sc_col = ACCENT_GREEN if int(score) >= 100 else (ACCENT_AMBER if int(score) >= 50 else ACCENT_CORAL)
-        _draw_pill(draw, (width - 284, 15), f"Score: {score}", f_pill, sc_col, pad_x=10, pad_y=5)
+    # Progressive live stage score (0 -> 50 -> 100) — never spoils 100 at frame 0!
+    live_score = active_seg.live_score_at_end if is_freeze else active_seg.live_score_during
+    sc_col = ACCENT_GREEN if live_score >= 100 else (ACCENT_AMBER if live_score >= 50 else TEXT_MUTED)
+    score_x = time_x - 122
+    _draw_pill(draw, (score_x, 14), f"Score: {live_score:3d}", f_pill, sc_col, pad_x=9, pad_y=5)
 
-    # Center dual-camera viewport
-    src_pil = Image.fromarray(src_frame).convert("RGB")
+    avail_hdr_w = max(120, score_x - (x_end + 16) - 14)
+    hdr_fit = _fit_single_line_px(draw, hdr_info, f_hdr, avail_hdr_w)
+    draw.text((x_end + 16, 19), hdr_fit, font=f_hdr, fill=TEXT_PRIMARY)
+
+    # Strip burned-in inner HUD from raw episode MP4s so cameras are ~30% larger & zero double subtitles
+    clean_frame, cropped_hud = _crop_burned_in_hud(src_frame)
+    src_pil = Image.fromarray(clean_frame).convert("RGB")
     sw, sh = src_pil.size
-    max_w = width - 32
-    max_h = vp_h - 16
+    cam_strip_h = 26 if (cropped_hud or (sw >= int(1.8 * sh) and sh >= 120)) else 0
+    max_w = width - 36
+    max_h = vp_h - 14 - cam_strip_h
     scale = min(max_w / max(1, sw), max_h / max(1, sh))
     nw = max(2, int(round(sw * scale)))
     nh = max(2, int(round(sh * scale)))
     resized = src_pil.resize((nw, nh), Image.Resampling.BILINEAR)
     px = (width - nw) // 2
-    py = vp_y0 + (vp_h - nh) // 2
-    draw.rectangle((px - 2, py - 2, px + nw + 2, py + nh + 2), outline=BORDER_SUBTLE, width=2)
+    total_vp_box_h = cam_strip_h + nh
+    py_box = vp_y0 + (vp_h - total_vp_box_h) // 2
+    py = py_box + cam_strip_h
+
+    draw.rectangle((px - 2, py_box - 2, px + nw + 2, py + nh + 2), outline=BORDER_SUBTLE, width=2)
+    if cam_strip_h > 0:
+        draw.rectangle((px, py_box, px + nw, py), fill=(16, 24, 40))
+        mid_x = px + nw // 2
+        draw.line((mid_x, py_box, mid_x, py + nh), fill=BORDER_SUBTLE, width=1)
+        draw.text((px + 12, py_box + 5), "Global RGB-D (Third-Person)", font=f_cam, fill=TEXT_PRIMARY)
+        draw.text((mid_x + 12, py_box + 5), "Wrist Camera (Eye-in-Hand)", font=f_cam, fill=ACCENT_GREEN)
     im.paste(resized, (px, py))
 
-    if is_freeze and active_seg.callout_text:
-        callout = _ascii_safe(active_seg.callout_text)
-        f_call = load_font(17)
-        bbox = draw.textbbox((0, 0), callout, font=f_call)
-        tw = bbox[2] - bbox[0]
-        th = bbox[3] - bbox[1]
-        cb_w = min(width - 80, tw + 36)
-        cx1 = width - 28
-        cx0 = cx1 - cb_w
-        cy0 = vp_y0 + 36
-        cy1 = cy0 + th + 20
-        draw.rounded_rectangle(
-            (cx0, cy0, cx1, cy1),
-            radius=8,
-            fill=(15, 23, 42),
-            outline=active_seg.badge_color,
-            width=2,
-        )
-        draw.text((cx0 + 18, cy0 + 10 - bbox[1]), callout, font=f_call, fill=active_seg.badge_color)
+    # Action narration during motion; post-action VLM verdict during inspection hold
+    if is_freeze or not active_seg.action_badge:
+        disp_badge = active_seg.badge
+        disp_color = active_seg.badge_color
+        disp_nar = active_seg.narration
+    else:
+        disp_badge = active_seg.action_badge
+        disp_color = active_seg.action_color
+        disp_nar = active_seg.action_narration or active_seg.narration
 
-    # Bottom narration & timeline bar
+    # Bottom single unified narration & timeline bar
     draw.rectangle((0, vp_y1, width, height), fill=BG_PANEL)
-    draw.line((0, vp_y1, width, vp_y1), fill=BORDER_SUBTLE, width=2)
+    draw.line((0, vp_y1, width, vp_y1), fill=disp_color if is_freeze else BORDER_SUBTLE, width=3 if is_freeze else 2)
 
-    px_end = _draw_pill(draw, (20, vp_y1 + 14), active_seg.badge, f_pill, active_seg.badge_color, pad_x=10, pad_y=4)
+    px_end = _draw_pill(draw, (20, vp_y1 + 14), disp_badge, f_pill, disp_color, pad_x=10, pad_y=4)
 
-    # Milestone chips along top-right of footer
-    chip_x = max(px_end + 18, width - len(segments) * 96 - 20)
+    # Right-aligned milestone chips (pixel-measured so up to 7 chips never collide or clip)
+    chip_widths = []
+    for seg in segments:
+        bb = draw.textbbox((0, 0), _ascii_safe(seg.short_label), font=f_chip)
+        chip_widths.append((bb[2] - bb[0]) + 14)
+    total_chips_w = sum(chip_widths) + max(0, len(chip_widths) - 1) * 6
+    chips_start_x = width - 20 - total_chips_w
+
+    if is_freeze and (px_end + 118 < chips_start_x):
+        px_end = _draw_pill(
+            draw,
+            (px_end + 10, vp_y1 + 15),
+            "INSPECTION HOLD",
+            f_chip,
+            (30, 44, 70),
+            fg_color=disp_color,
+            pad_x=8,
+            pad_y=3,
+            radius=6,
+        )
+
+    chip_x = max(px_end + 14, chips_start_x)
     for seg in segments:
         is_act = seg is active_seg
-        c_bg = seg.badge_color if is_act else (32, 46, 72)
+        c_bg = (disp_color if is_act else (32, 46, 72))
         c_fg = (10, 15, 26) if is_act else TEXT_MUTED
-        chip_x = _draw_pill(draw, (chip_x, vp_y1 + 15), seg.short_label, f_chip, c_bg, fg_color=c_fg, pad_x=8, pad_y=3, radius=6) + 8
-        if chip_x > width - 70:
+        chip_x = _draw_pill(draw, (chip_x, vp_y1 + 15), seg.short_label, f_chip, c_bg, fg_color=c_fg, pad_x=7, pad_y=3, radius=6) + 6
+        if chip_x > width - 30:
             break
 
-    nar_lines = _wrap_lines(active_seg.narration, width=116, max_lines=2)
-    ny = vp_y1 + 56
+    nar_lines = _wrap_lines(disp_nar, width=116, max_lines=2)
+    ny = vp_y1 + 54
     for ln in nar_lines:
         draw.text((22, ny), ln, font=f_nar, fill=TEXT_PRIMARY)
         ny += 30
@@ -688,7 +946,7 @@ def render_annotated_frame(
     draw.rectangle((0, bar_y0, width, height), fill=(26, 36, 56))
     fill_w = int(round(width * max(0.0, min(1.0, clip_progress))))
     if fill_w > 0:
-        draw.rectangle((0, bar_y0, fill_w, height), fill=active_seg.badge_color)
+        draw.rectangle((0, bar_y0, fill_w, height), fill=disp_color)
 
     return im
 
@@ -752,7 +1010,10 @@ def render_results_card(
             steps = float(s.get("avg_steps", 0.0))
             sim_steps = s.get("avg_sim_steps")
             steps_disp = f"{steps:.2f} / {float(sim_steps):.0f}" if sim_steps is not None else f"{steps:.2f}"
+            rec_triggers = int(s.get("recovery_triggers", 0) or 0)
             rec_r = float(s.get("recovery_success_rate", 0.0)) * 100.0
+            rec_disp = "N/A (0)" if (mode == "open_loop" or rec_triggers == 0) else f"{rec_r:.1f}%"
+            rec_col = TEXT_MUTED if rec_disp == "N/A (0)" else ACCENT_CYAN
             disp_name = _format_group_label(name, meta)
 
             row_vals = [
@@ -764,7 +1025,7 @@ def render_results_card(
                 (f"{succ:.1f}%", ACCENT_GREEN if succ >= 80.0 else (ACCENT_AMBER if succ >= 40.0 else ACCENT_CORAL)),
                 (f"{score:.1f}", TEXT_PRIMARY),
                 (steps_disp, TEXT_SECONDARY),
-                (f"{rec_r:.1f}%", ACCENT_CYAN),
+                (rec_disp, rec_col),
             ]
             cx = tbl_x0 + 22
             for (val, col), (_, col_w) in zip(row_vals, cols):
@@ -775,9 +1036,9 @@ def render_results_card(
 
     draw.rounded_rectangle((56, 600, width - 56, 676), radius=10, fill=(18, 38, 42), outline=ACCENT_GREEN, width=2)
     draw.text(
-        (80, 626),
-        "Key Finding: VLM closed-loop recovery overcomes missed grasps & low-friction slips where open-loop fails completely.",
-        font=f_foot,
+        (76, 627),
+        "Key Finding: Dual-view closed-loop lifts success from 0.0% (open-loop) to 100.0%, holding 93.3% under 0.35x fric & 2.0x mass.",
+        font=load_font(17),
         fill=TEXT_PRIMARY,
     )
     return im
@@ -845,6 +1106,42 @@ def _read_video_frames(video_path: Path) -> Tuple[List[np.ndarray], float]:
 
 
 _DEFAULT_READ_VIDEO_FRAMES = _read_video_frames
+
+
+def _probe_video_hud_runs(video_path: Path) -> Tuple[int, float, List[Tuple[str, int, int]]]:
+    """Stream video in O(1) memory to count frames, read FPS, and extract exact HUD badge/subtitle runs."""
+    reader = imageio.get_reader(str(video_path))
+    try:
+        meta = reader.get_meta_data()
+        src_fps = float(meta.get("fps", 20.0) or 20.0)
+        n_frames = 0
+        has_hud: Optional[bool] = None
+        runs: List[List[Any]] = []
+        prev_body: Optional[np.ndarray] = None
+        prev_tag: Optional[str] = None
+        for idx, raw_frame in enumerate(reader):
+            n_frames += 1
+            fr = np.asarray(raw_frame)
+            if has_hud is None:
+                has_hud = _has_burned_in_hud(fr)
+            if not has_hud:
+                continue
+            h, w = int(fr.shape[0]), int(fr.shape[1])
+            bot_y0 = h - _HUD_BOT_H
+            bg_sample = fr[bot_y0 + 14 : bot_y0 + 30, 12:15, :3].mean(axis=(0, 1))
+            tag = _nearest_hud_badge(bg_sample)
+            body = fr[bot_y0 + 8 : h - 10, 114 : max(120, w - 28), :3].astype(np.float32)
+            if prev_body is None or tag != prev_tag or float(np.abs(body - prev_body).mean()) > 1.8:
+                if runs:
+                    runs[-1][2] = idx - 1
+                runs.append([tag, idx, idx])
+                prev_body = body
+                prev_tag = tag
+        if runs:
+            runs[-1][2] = n_frames - 1
+        return n_frames, src_fps, [(str(t), int(s), int(e)) for t, s, e in runs]
+    finally:
+        reader.close()
 
 
 def _probe_video_info(video_path: Path) -> Tuple[int, float]:
@@ -947,15 +1244,16 @@ def compile_demo_video(
     raw_durations: List[float] = []
     total_freeze_sec = 0.0
     for c in clips:
+        hud_runs: List[Tuple[str, int, int]] = []
         if use_streaming and c.video_path.is_file():
-            n_src, src_fps = _probe_video_info(c.video_path)
+            n_src, src_fps, hud_runs = _probe_video_hud_runs(c.video_path)
             mem_frames = None
         else:
             mem_frames, src_fps = _read_video_frames(c.video_path)
             n_src = len(mem_frames)
         if n_src <= 0:
             continue
-        segs = build_event_segments(c.events, c.episode_meta)
+        segs = build_event_segments(c.events, c.episode_meta, hud_runs=hud_runs, n_src_frames=n_src)
         loaded_clips.append((c, n_src, src_fps, segs, mem_frames))
         raw_durations.append(n_src / src_fps)
         total_freeze_sec += sum(s.freeze_sec for s in segs)
@@ -977,36 +1275,60 @@ def compile_demo_video(
     clip_play_counts: List[int] = []
     clip_freeze_counts: List[List[int]] = []
     clip_freeze_triggers: List[Dict[int, List[int]]] = []
-    for (_, _n_src, _src_fps, segs, _mem), raw_d in zip(loaded_clips, raw_durations):
+    clip_src_indices: List[List[int]] = []
+    clip_active_segs: List[List[int]] = []
+    for (_, n_src, _src_fps, segs, _mem), raw_d in zip(loaded_clips, raw_durations):
         n_play = max(1, int(round((raw_d / speed) * fps)))
         clip_play_counts.append(n_play)
         f_counts = [int(round(s.freeze_sec * fps)) for s in segs]
         clip_freeze_counts.append(f_counts)
 
-        # Compute active segment index per playback frame k
+        # Endpoint-preserving monotonic resampling so frame 0 and final frame n_src-1 are always shown.
+        src_idxs = [
+            min(n_src - 1, int(round(k * (n_src - 1) / max(1, n_play - 1)))) if n_play > 1 else (n_src - 1)
+            for k in range(n_play)
+        ]
+        clip_src_indices.append(src_idxs)
+
+        has_exact_src = all(seg.src_start is not None and seg.src_end is not None for seg in segs)
         k_progs = [k / max(1, n_play - 1) for k in range(n_play)]
         k_active: List[int] = []
-        for prog in k_progs:
+        for k, (prog, s_idx) in enumerate(zip(k_progs, src_idxs)):
             act = len(segs) - 1
-            for si, seg in enumerate(segs):
-                if seg.t_start <= prog <= seg.t_end:
-                    act = si
-                    break
+            if has_exact_src:
+                for si, seg in enumerate(segs):
+                    if seg.src_start is not None and seg.src_end is not None and seg.src_start <= s_idx <= seg.src_end:
+                        act = si
+                        break
+            else:
+                for si, seg in enumerate(segs):
+                    if seg.t_start <= prog <= seg.t_end:
+                        act = si
+                        break
             k_active.append(act)
+        clip_active_segs.append(k_active)
 
         trig_map: Dict[int, List[int]] = {}
         for si, seg in enumerate(segs):
             if f_counts[si] <= 0:
                 continue
-            mid_t = 0.5 * (seg.t_start + seg.t_end)
             chosen_k: Optional[int] = None
-            for k in range(n_play):
-                if k_active[k] == si and k_progs[k] >= mid_t:
-                    chosen_k = k
-                    break
+            if seg.freeze_at_end:
+                if has_exact_src and seg.src_end is not None:
+                    # Trigger right on the exact inspection end frame src_end
+                    for k in range(n_play - 1, -1, -1):
+                        if src_idxs[k] <= seg.src_end:
+                            chosen_k = k
+                            break
+                else:
+                    for k in range(n_play - 1, -1, -1):
+                        if k_active[k] == si:
+                            chosen_k = k
+                            break
             if chosen_k is None:
+                mid_t = 0.5 * (seg.t_start + seg.t_end)
                 for k in range(n_play):
-                    if k_progs[k] >= mid_t:
+                    if k_active[k] == si and k_progs[k] >= mid_t:
                         chosen_k = k
                         break
             if chosen_k is None:
@@ -1107,8 +1429,22 @@ def compile_demo_video(
             frame_counter += 1
 
         # 2. Chapters + Annotated Clips (streamed one clip & one frame at a time)
-        for (entry, n_src, _src_fps, segs, mem_frames), chap_frames, n_play, f_counts, trig_map in zip(
-            loaded_clips, chapter_frames_list, clip_play_counts, clip_freeze_counts, clip_freeze_triggers
+        for (
+            (entry, n_src, _src_fps, segs, mem_frames),
+            chap_frames,
+            n_play,
+            f_counts,
+            trig_map,
+            src_idxs,
+            k_active,
+        ) in zip(
+            loaded_clips,
+            chapter_frames_list,
+            clip_play_counts,
+            clip_freeze_counts,
+            clip_freeze_triggers,
+            clip_src_indices,
+            clip_active_segs,
         ):
             chap_img = render_chapter_card(entry, segs, width=width, height=height)
             chap_arr = np.asarray(chap_img)
@@ -1120,14 +1456,9 @@ def compile_demo_video(
             try:
                 for k in range(n_play):
                     prog = k / max(1, n_play - 1)
-                    src_idx = min(n_src - 1, int(k * (n_src / n_play)))
+                    src_idx = src_idxs[k]
                     src_frame = cursor.get(src_idx)
-                    active_idx = len(segs) - 1
-                    for si, seg in enumerate(segs):
-                        if seg.t_start <= prog <= seg.t_end:
-                            active_idx = si
-                            break
-                    active_seg = segs[active_idx]
+                    active_seg = segs[k_active[k]]
 
                     ann_img = render_annotated_frame(
                         src_frame=src_frame,
@@ -1150,7 +1481,7 @@ def compile_demo_video(
                     writer.append_data(np.asarray(ann_img))
                     frame_counter += 1
 
-                    # Emit pre-scheduled freeze-frame callout(s) at deterministic playback index k
+                    # Emit pre-scheduled freeze-frame inspection hold(s) at exact end frame k
                     for fr_si in trig_map.get(k, []):
                         fr_count = f_counts[fr_si]
                         if fr_count <= 0:

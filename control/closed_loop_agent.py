@@ -165,7 +165,8 @@ def _parse_badge_and_body(subtitle: str, label: str, mode: str) -> Tuple[str, st
         tag = "GRASP"
     else:
         tag = "OPEN-LOOP" if str(mode).lower() == "open_loop" else "PLAN"
-    return tag, text or "VLM closed-loop control active"
+    default_body = "Open-loop rollout initialized" if str(mode).lower() == "open_loop" else "VLM closed-loop control active"
+    return tag, text or default_body
 
 
 def _wrap_text_to_width(draw: Any, text: str, font: Any, max_width: int, max_lines: int = 2) -> List[str]:
@@ -763,6 +764,8 @@ class ClosedLoopAgent:
                     if (self.config.enable_slip_detection and obs.gripper_width > 0.015)
                     else 0.0
                 )
+                env_done_before_retry = bool(getattr(self.env, "_done", False))
+                sim_steps_before_retry = int(getattr(self.env, "env_step_count", 0))
                 obs = self.motion.transport_and_place(
                     goal_xyz=goal_xyz,
                     clearance_z=0.32,
@@ -771,6 +774,8 @@ class ClosedLoopAgent:
                     label_prefix=f"place_rec_c{place_cycle}",
                     slip_min_width=retry_slip_thresh,
                 )
+                sim_steps_after_retry = int(getattr(self.env, "env_step_count", 0))
+                retry_was_noop = env_done_before_retry and (sim_steps_after_retry == sim_steps_before_retry)
                 place_retry_verdict = self.vlm.verify_state(
                     instruction=obs.instruction,
                     stage="after_place",
@@ -787,9 +792,17 @@ class ClosedLoopAgent:
                     "stage": "verify_place",
                     "cycle": place_cycle,
                     "retry_place": True,
+                    "sim_steps_before": sim_steps_before_retry,
+                    "sim_steps_after": sim_steps_after_retry,
+                    "retry_noop_env_done": retry_was_noop,
                     "vlm_verdict": place_retry_verdict,
                     "needs_recovery": pr_needs_rec,
                 })
+                if retry_was_noop:
+                    # Simulator had already terminated before retry; do not count a no-op step as a physical recovery.
+                    recovery_triggers = max(0, recovery_triggers - 1)
+                    had_place_recovery = False
+                    break
                 if not pr_needs_rec:
                     self.env.set_video_subtitle(
                         f"[SUCCESS] VLM verified {pr_status} -> Recovery placement complete!"

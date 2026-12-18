@@ -134,14 +134,14 @@ $$
 | 实验组 | 控制模式 | 视角 | 摩擦 / 质量 | 物体洗牌 | 局数 | 成功率 | 平均阶段分 | 平均步数 (HL / Sim) | 恢复成功率 | 平均耗时 (s) | 平均 Token / 局 |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `G1_closed_loop_dual_cam` | `closed_loop` | `both` | `1.00 / 1.00` | 是 | 15 | **100.0%** (15/15) | **100.00** | `4.33 / 464` | **83.3%** (`15/18`) | `53.1` | `7986` |
-| `G2_open_loop_no_recovery` | `open_loop` | `both` | `1.00 / 1.00` | 是 | 15 | **0.0%** (0/15) | **3.33** | `2.00 / 353` | `0.0%` (`0/0`) | `19.5` | `1378` |
+| `G2_open_loop_no_recovery` | `open_loop` | `both` | `1.00 / 1.00` | 是 | 15 | **0.0%** (0/15) | **3.33** | `2.00 / 353` | `N/A` (`0/0`) | `19.5` | `1378` |
 | `G3_closed_loop_global_only` | `closed_loop` | `global_only` | `1.00 / 1.00` | 是 | 15 | **86.7%** (13/15) | **90.00** | `5.13 / 558` | `58.3%` (`14/24`) | `44.5` | `6984` |
 | `G4_closed_loop_physics_stress` | `closed_loop` | `both` | `0.35 / 2.00` | 是 | 15 | **93.3%** (14/15) | **93.33** | `4.47 / 482` | `68.4%` (`13/19`) | `50.2` | `6459` |
 | `G5_closed_loop_wrist_servo` *(可选)* | `closed_loop+servo` | `both` | `1.00 / 1.00` | 是 | 15 | **93.3%** (14/15) | **93.33** | `4.33 / 487` | `72.2%` (`13/18`) | `47.9` | `7875` |
 
 ### 4.2 核心发现分析
 
-1. **视觉闭环 vs. 开环控制（`G1` vs. `G2`）**：在随机桌面洗牌与 `+5.5 cm` 首抓 XY 偏移扰动下，开环基线 `G2` 成功率为 **0.0%（0/15）**、平均阶段分仅 **3.33**（仅 Ep 01 擦边抓起目标获 50 分但最终未落入篮筐，其余 Ep 02–15 全部因 `MISSED_GRASP_OPEN_LOOP` 得 0 分）。相比之下，双视角闭环主基线 `G1` 成功率跃升至 **100.0%（15/15，+100.0 pp）**、平均阶段分 **100.00（+96.67 分）**；15 局共触发 **18 次**自主恢复并成功恢复 **15 次（83.3%）**，覆盖抓空（16 次 `MISSED_GRASP`）、误抓干扰物（1 次 `WRONG_OBJECT`，Ep 08）及放置未松手（1 次 `STILL_HOLDING`，Ep 01）三类真实异常。
+1. **视觉闭环 vs. 开环控制（`G1` vs. `G2`）**：在随机桌面洗牌与 `+5.5 cm` 首抓 XY 偏移扰动下，高层开环基线 `G2`（仅开局调用 1 次 VLM 定位，执行后不做视觉校验与恢复）成功率为 **0.0%（0/15）**、平均阶段分仅 **3.33**（仅 Ep 01 擦边抓起目标获 50 分但最终未落入篮筐，其余 Ep 02–15 全部因 `MISSED_GRASP_OPEN_LOOP` 得 0 分）。相比之下，双视角闭环主基线 `G1` 成功率跃升至 **100.0%（15/15，+100.0 pp）**、平均阶段分 **100.00（+96.67 分）**；15 局共触发 **18 次**自主恢复并成功恢复 **15 次（83.3%）**，其中包含 16 次抓空恢复（`MISSED_GRASP`）与 1 次无偏移真实误抓干扰物恢复（Ep 08 `WRONG_OBJECT`；另有 Ep 01 在首次放置已使仿真器判定完成后 VLM 误报 1 次 `STILL_HOLDING`，重试分支未推进仿真步，见第 5.1 节说明）。
 2. **双视角 vs. 单全局视角（`G1` vs. `G3`）**：移除腕部近景相机后，`G3` 成功率下降 **13.3 pp**（`100.0% → 86.7%`，13/15），平均阶段分下降 **10.00 分**（`100.00 → 90.00`），恢复成功率大幅下降 **25.0 pp**（`83.3% → 58.3%`，`14/24` vs. `15/18`），同时平均步数膨胀至 `5.13 / 558`（`G1` 为 `4.33 / 464`）、平均 VLM 调用升至 `6.13` 次/局（`G1` 为 `5.40` 次/局）。日志表明，缺少腕部特写会引发两类典型单视角误判：一是将已抬起的目标罐因背景重叠误判为 `MISSED_GRASP` 假阴性（`G3` Ep 01），二是将 `gripper_width = 0.001 m` 的空夹爪在红色干扰物背景下误判为 `WRONG_OBJECT` 幻觉（`G3` Ep 13）。
 3. **低摩擦与高负载物理鲁棒性（`G1` vs. `G4`）**：在滑动摩擦降至 `0.35x` 且所有可移动物体质量与转动惯量翻倍（`2.00x`）的严苛物理压力下，双视角闭环 `G4` 依然取得 **93.3%（14/15）** 成功率与 **93.33** 平均阶段分，仅在 Ep 03（`seed=2`）因目标紧邻棕色瓶干扰物且表面极滑而耗尽重试预算；其平均步数（`4.47 / 482`）与恢复触发次数（19 次）仅略高于常态基线 `G1`（`4.33 / 464`、18 次），验证了失败记忆重定位、防原地打转微扰与双视角校验对物理参数漂移的高度适应能力。
 4. **腕部精细视觉伺服的收益与权衡（`G1` vs. `G5`）**：开启 `--wrist-servo` 后，`G5` 取得 **93.3%（14/15）** 成功率（平均每局调用腕部伺服 `1.20` 次、总 VLM 调用 `6.53` 次）。在干扰物密集场景中，腕部伺服展现了加速收敛能力——例如在 `seed=2` 上，`G5` Ep 03 通过 `dx = -0.0208 m` 腕部对齐仅用 **4 步高层原语**完成误抓恢复与放置（同种子下 `G1` Ep 03 需 6 步、`G4` Ep 03 失败）；但在 `seed=12`（`G5` Ep 13）上，由于 `z = 0.24 m` 悬停高度存在固定透视视差，腕部伺服连续 3 次向 `-X` 方向过调（`-0.040 m / -0.011 m / -0.019 m`），反而覆盖了原本准确的全局 RGB-D 坐标与防原地打转探索，提示未来应按悬停高度动态标定腕部视差增益并加入偏移幅值校验。
@@ -151,12 +151,12 @@ $$
 
 ## 5. 典型恢复与失败案例分析
 
-本节全部轨迹与关键帧均由 `eval/extract_failure_cases.py` 从各组 `.jsonl` 原始事件日志与 `keyframes/` 截图提取，严格一一对应。演示视频 [`videos/demo_final_2_3min.mp4`](../videos/demo_final_2_3min.mp4)（`150.05 s`，`1280×720 H.264`）完整收录了下列代表性恢复片段。
+本节全部轨迹与关键帧均由 `eval/extract_failure_cases.py` 从各组 `.jsonl` 原始事件日志与 `keyframes/` 截图提取，严格一一对应。演示视频 [`videos/demo_final_2_3min.mp4`](../videos/demo_final_2_3min.mp4)（`154.95 s`，`1280×720 H.264`，采用单层帧精确外置字幕与无遮挡双视角裁切）完整收录了下列代表性恢复片段。
 
 ### 5.1 典型自主恢复成功案例
 
 #### 案例 A：同种子开环失败 vs. 双视角抓空自主恢复（`G1` Ep 02 vs. `G2` Ep 02，`seed=1`）
-- **对局来源**：`G1_closed_loop_dual_cam` / Episode `02` / `seed=1`（阶段分 `100`，`4` 高层步 / `378` 底层仿真步，恢复 `1/1`；演示视频 `CH 02: 00:24.7–00:47.4`，对照开环失败 `G2` Ep 02 见 `CH 01: 00:07.5–00:21.7`）。
+- **对局来源**：`G1_closed_loop_dual_cam` / Episode `02` / `seed=1`（阶段分 `100`，`4` 高层步 / `378` 底层仿真步，恢复 `1/1`；演示视频 `CH 02: 00:24.2–00:45.4`，对照同种子开环失败 `G2` Ep 02 见 `CH 01: 00:07.5–00:21.2`）。
 - **完整恢复时间线**（[`ep_02_seed1.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_02_seed1.jsonl)）：
   1. **初始定位（Step 0）**：桌面洗牌后，独立全局图网格定位于 `est_target_xyz = [-0.1596, 0.0290, 0.0294]`、篮筐 `est_goal_xyz = [0.0320, 0.2723, 0.0825]`。
   2. **首抓受扰抓空与诊断（Step 1）**：注入 `+5.5 cm` 首抓偏移后机械臂抓空（`sim_lifted=False`，本体 `gripper_width = 0.001 m`）；双视角 `verify_state()` 结合近景空夹爪与 0.001 m 宽度明确诊断为 **`MISSED_GRASP`**（同种子开环组 `G2` Ep 02 在此直接以 `0` 分终止）。
@@ -167,9 +167,10 @@ $$
   - 重定位重抓成功（Attempt 2）：[`ep02_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep02_c1_grasp_a2.png)
   - 放置成功确认：[`ep02_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep02_c1_after_place.png)
 
-#### 案例 B：多类型异常恢复实录（误抓干扰物 / 放置未松手 / 物理压力多步恢复）
-- **放置阶段 `STILL_HOLDING` 自主恢复（`G1` Ep 01，`seed=0`，演示视频 `CH 03: 00:50.4–01:12.1`）**：首抓抬起目标罐（`gripper_width = 0.042 m`）并送入篮筐后，双视角 `verify_place` 发现夹爪仍夹紧罐身未完全释放（`STILL_HOLDING`），自主触发 `place_still_holding` 重定位篮筐至 `[81.0, 53.0]` 并执行更低释放高度与更长张开保持步数重试，最终转为 `PLACED_SUCCESS`（[`ep_01_seed0.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_01_seed0.jsonl)、[`ep01_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep01_c1_after_place.png)）。
-- **误抓干扰物与腕部伺服协同恢复（`G5` Ep 03，`seed=2`，演示视频 `CH 04: 01:15.1–01:45.9`；以及 `G4` Ep 10，`seed=9`，演示视频 `CH 05: 01:48.9–02:23.6`）**：在 `G5` Ep 03 中，首抓偏移误抓相邻棕色瓶（`WRONG_OBJECT`），系统执行 `REGRASP_AND_REPLACE` 放回干扰物并重定位至 `[55.0, 70.0]`，随后腕部视觉伺服施加 `dx = -0.0208 m` 精细对齐，一次抓起目标罐（`0.0629 m`）并放入篮筐（[`ep03_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a1.png) → [`ep03_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a2.png) → [`ep03_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_after_place.png)）。在 `0.35x` 摩擦与 `2.0x` 质量压力下的 `G4` Ep 10 中，系统连续克服 `MISSED_GRASP` 与误抓牛奶盒 `WRONG_OBJECT` 后成功完成入篮（[`ep10_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_grasp_a2.png) → [`ep10_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_after_place.png)）。
+#### 案例 B：多类型真实异常恢复实录（无偏移误抓牛奶盒 / 腕部伺服纠偏 / 低摩擦重物多步恢复）
+- **无偏移真实误抓干扰物恢复（`G1` Ep 08，`seed=7`，演示视频 `CH 03: 00:48.4–01:21.8`）**：首抓受 `+5.5 cm` 偏移抓空（`MISSED_GRASP`）后，第 2 次无偏移重抓因干扰物紧邻导致实际夹起并抬高了旁边的红白牛奶盒（`gripper_width = 0.0648 m`，`sim_lifted=False`）。双视角 `verify_grasp` 精准识别出 **`WRONG_OBJECT`**，触发安全松爪放下牛奶盒并带失败记忆重定位至 `[24.5, 60.0]`（`[0.1056, -0.2079, 0.0629]`），第 3 次成功抓起番茄酱罐（`0.0630 m`）并完成入篮（[`ep_08_seed7.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_08_seed7.jsonl)、[`ep08_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep08_c1_grasp_a2.png) → [`ep08_c1_grasp_a3.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep08_c1_grasp_a3.png) → [`ep08_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/keyframes/ep08_c1_after_place.png)）。
+- **腕部视觉伺服纠偏与低摩擦高压多步恢复（`G5` Ep 03，`seed=2`，演示视频 `CH 04: 01:24.8–01:54.0`；以及 `G4` Ep 10，`seed=9`，演示视频 `CH 05: 01:57.0–02:28.4`）**：在 `G5` Ep 03 中，受扰首抓未能抬起目标罐（`gripper_width = 0.001 m`，VLM 结合背景棕色瓶标记为 `WRONG_OBJECT`），系统复位重定位至 `[55.0, 70.0]` 后，腕部视觉伺服基于近景十字准星施加 `dx = -20.8 mm` 精细修正，第 2 次一次抓起目标罐（`0.0629 m`）并入篮（[`ep03_c1_grasp_a1.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a1.png) → [`ep03_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_grasp_a2.png) → [`ep03_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G5_closed_loop_wrist_servo/keyframes/ep03_c1_after_place.png)）。在 `0.35x` 摩擦与 `2.0x` 质量压力下的 `G4` Ep 10 中，系统连续克服第 1 次 `MISSED_GRASP` 与第 2 次真实抓起牛奶盒的 `WRONG_OBJECT`（`gripper_width = 0.0542 m`），最终第 3 次成功抓起番茄酱罐并入篮（[`ep10_c1_grasp_a2.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_grasp_a2.png) → [`ep10_c1_after_place.png`](../logs/ablation_libero_libero_object_t5_G4_closed_loop_physics_stress/keyframes/ep10_c1_after_place.png)）。
+- **日志审校注记（`G1` Ep 01）**：在 `G1` Ep 01（[`ep_01_seed0.jsonl`](../logs/ablation_libero_libero_object_t5_G1_closed_loop_dual_cam/ep_01_seed0.jsonl)）中，目标于首次释放时即已落入篮筐并使 LIBERO 环境置位 `_done=True`，但 VLM 首次放置检验误报了 `STILL_HOLDING`；由于仿真器已终止，随后的重试放置分支为空操作，并未产生额外物理动作。该局最终仍属首次放置成功，演示视频中已改用物理动作完全真实的 `G1` Ep 08 作为 CH 03，且在后续代码版本中新增了 `retry_noop_env_done` 检测以杜绝将环境终止后的空重试计入物理恢复统计。
 
 ### 5.2 典型失败案例一：单全局视角假阴性引发的搬运滑脱与重抓耗尽
 

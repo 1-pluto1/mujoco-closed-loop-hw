@@ -677,3 +677,76 @@ def test_build_demo_video_group_labels_servo_pill_and_word_wrap() -> None:
     wrapped = build_demo_video._wrap_lines("The tomato sauce can is visible inside the woven basket.", width=26, max_lines=1)
     assert len(wrapped) == 1 and wrapped[0].endswith("...")
     assert not wrapped[0].endswith("visibl...")
+
+
+def test_build_demo_video_hud_crop_wrong_object_chip_and_zero_sign() -> None:
+    # Synthetic 496x768 HUD frame with (18, 22, 30) top/bottom strips and bright camera interior
+    hud_frame = np.full((496, 768, 3), [18, 22, 30], dtype=np.uint8)
+    hud_frame[44:428, :, :] = 200
+    assert build_demo_video._has_burned_in_hud(hud_frame) is True
+    cropped, was_cropped = build_demo_video._crop_burned_in_hud(hud_frame)
+    assert was_cropped is True
+    assert cropped.shape == (384, 768, 3)
+    assert int(cropped.mean()) == 200
+
+    # Plain camera frame is left untouched
+    plain = np.full((384, 768, 3), 180, dtype=np.uint8)
+    plain_out, plain_cropped = build_demo_video._crop_burned_in_hud(plain)
+    assert plain_cropped is False and plain_out.shape == (384, 768, 3)
+
+    # Signed zero normalization and WRONG_OBJECT chip + gripper-width honesty
+    assert build_demo_video._fmt_mm_signed(-0.0) == "0.0mm"
+    assert build_demo_video._fmt_mm_signed(-0.0208) == "-20.8mm"
+
+    segs = build_demo_video.build_event_segments(
+        [
+            {"stage": "visual_grounding", "plan": {"target_name": "tomato sauce", "goal_name": "basket"}},
+            {
+                "stage": "verify_grasp",
+                "attempt": 1,
+                "offset_xy": [0.055, 0.0],
+                "gripper_width": 0.001,
+                "sim_lifted": False,
+                "vlm_verdict": {"status": "WRONG_OBJECT", "reason": "brown bottle"},
+            },
+            {
+                "stage": "verify_grasp",
+                "attempt": 2,
+                "offset_xy": [0.0, 0.0],
+                "gripper_width": 0.0648,
+                "sim_lifted": False,
+                "vlm_verdict": {"status": "WRONG_OBJECT", "reason": "milk carton"},
+            },
+            {"stage": "wrist_visual_servo", "delta_world_xy": [-0.0208, -0.0]},
+            {
+                "stage": "verify_grasp",
+                "attempt": 3,
+                "offset_xy": [0.0, 0.0],
+                "gripper_width": 0.063,
+                "sim_lifted": True,
+                "vlm_verdict": {"status": "GRASPED", "reason": "held"},
+            },
+            {
+                "stage": "verify_place",
+                "cycle": 1,
+                "vlm_verdict": {"status": "PLACED_SUCCESS", "reason": "placed"},
+            },
+        ],
+        {"mode": "closed_loop", "stage_score": 100},
+        hud_runs=[
+            ("PLAN", 0, 0),
+            ("GRASP", 1, 100),
+            ("GRASP", 101, 200),
+            ("WRIST SERVO", 201, 230),
+            ("GRASP", 231, 330),
+            ("PLACE", 331, 400),
+        ],
+        n_src_frames=401,
+    )
+    assert segs[1].short_label == "Wrong#1"
+    assert "target lift failed" in segs[1].narration
+    assert "milk carton lifted" in segs[2].narration
+    assert "-0.0mm" not in segs[3].narration and "-20.8mm" in segs[3].narration
+    assert segs[0].live_score_during == 0 and segs[4].live_score_during == 0 and segs[4].live_score_at_end == 50
+    assert segs[5].live_score_during == 50 and segs[5].live_score_at_end == 100
+    assert segs[5].src_end == 400

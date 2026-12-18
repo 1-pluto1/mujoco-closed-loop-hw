@@ -545,6 +545,30 @@ def test_still_holding_direct_retry_and_fallback(tmp_path: Path) -> None:
     assert len(trace_b["reset_calls"]) == 1
     assert len(trace_b["grasp_targets"]) == 2
 
+    # Case C: env already terminated (_done=True) on first release -> no-op retry must NOT count as physical recovery
+    env_c = DummyEnv()
+    env_c.grasp_outcomes = [True]
+    env_c.place_outcomes = [True, True]
+    env_c._done = True
+    vlm_c = DummyVLM(
+        verify_place_responses=[
+            {"status": "STILL_HOLDING", "needs_recovery": True},
+            {"status": "PLACED_SUCCESS", "needs_recovery": False},
+        ],
+    )
+    agent_c = ClosedLoopAgent(env=env_c, vlm=vlm_c, config=AgentConfig(mode="closed_loop", max_place_retries=1))
+    _patch_fast_motion(agent_c, env_c)
+    res_c = agent_c.run_episode(1, seed=8, task_name="t0", log_path=tmp_path / "sh_c.jsonl")
+    assert res_c.success is True
+    assert res_c.recovery_triggers == 0
+    assert res_c.recovery_successes == 0
+    assert any(ev.get("retry_noop_env_done") is True for ev in res_c.events)
+
+    # Open-loop reset frame default caption should never claim closed-loop active
+    from control.closed_loop_agent import _parse_badge_and_body
+    tag_ol, body_ol = _parse_badge_and_body("", "reset", "open_loop")
+    assert tag_ol == "OPEN-LOOP" and "closed-loop" not in body_ol.lower()
+
 
 def test_retry_and_step_caps(tmp_path: Path) -> None:
     # Retry cap test
