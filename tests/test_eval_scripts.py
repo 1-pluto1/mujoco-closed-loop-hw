@@ -744,6 +744,10 @@ def test_build_demo_video_hud_crop_wrong_object_chip_and_zero_sign() -> None:
         n_src_frames=401,
     )
     assert segs[1].short_label == "Wrong#1"
+    assert segs[1].action_short_label == "Try#1"
+    assert segs[0].show_hold_pill is False and segs[1].show_hold_pill is True
+    assert segs[3].freeze_sec == 0.0 and segs[3].show_hold_pill is False
+    assert segs[5].action_short_label == "Place" and segs[5].short_label == "Placed"
     assert "target lift failed" in segs[1].narration
     assert "milk carton lifted" in segs[2].narration
     assert "-0.0mm" not in segs[3].narration and "-20.8mm" in segs[3].narration

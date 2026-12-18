@@ -162,9 +162,11 @@ class ClipEventSegment:
     action_badge: str = ""
     action_color: Tuple[int, int, int] = ACCENT_CYAN
     action_narration: str = ""
+    action_short_label: str = ""
     src_start: Optional[int] = None
     src_end: Optional[int] = None
     freeze_at_end: bool = True
+    show_hold_pill: bool = True
     live_score_during: int = 0
     live_score_at_end: int = 0
 
@@ -273,7 +275,7 @@ def _short_event_summary(ev: Dict[str, Any], episode_meta: Dict[str, Any]) -> Tu
         tgt = plan.get("target_name") or plan.get("target_object") or "tomato sauce"
         goal = plan.get("goal_name") or plan.get("goal_container") or "basket"
         nar = f"Initial VLM grounding locates '{tgt}' & '{goal}' from gridded global RGB + depth."
-        return ("[GROUNDING]", ACCENT_CYAN, nar, "Ground", 0.7, "", "[GROUNDING]", ACCENT_CYAN, nar, False)
+        return ("[GROUNDING]", ACCENT_CYAN, nar, "Ground", 0.5, "", "[GROUNDING]", ACCENT_CYAN, nar, False)
 
     if stage == "verify_grasp":
         att = int(ev.get("attempt", 1))
@@ -338,17 +340,17 @@ def _short_event_summary(ev: Dict[str, Any], episode_meta: Dict[str, Any]) -> Tu
         if phase == "place_still_holding":
             g_note = f" at [{ref_goal[0]:.0f}, {ref_goal[1]:.0f}]" if ref_goal else ""
             nar = f"Place recovery: re-grounding basket{g_note} for lower release & extended open hold."
-            return ("[PLACE RECOVERY]", ACCENT_MAGENTA, nar, "PlaceRec", 0.7, "", "[PLACE RECOVERY]", ACCENT_MAGENTA, nar, False)
+            return ("[PLACE RECOVERY]", ACCENT_MAGENTA, nar, "PlaceRec", 0.0, "", "[PLACE RECOVERY]", ACCENT_MAGENTA, nar, False)
         ref_note = f" -> re-grounded target at grid [{ref_xy[0]:.0f}, {ref_xy[1]:.0f}]" if ref_xy else ""
         nar = f"Recovery #{att}: opening gripper, lifting to safe clearance{ref_note}."
-        return ("[RECOVERY]", ACCENT_MAGENTA, nar, f"Rec#{att}", 0.7, "", "[RECOVERY]", ACCENT_MAGENTA, nar, False)
+        return ("[RECOVERY]", ACCENT_MAGENTA, nar, f"Rec#{att}", 0.0, "", "[RECOVERY]", ACCENT_MAGENTA, nar, False)
 
     if stage == "wrist_visual_servo":
         delta = ev.get("delta_world_xy") or [0.0, 0.0]
         dx_s = _fmt_mm_signed(float(delta[0]))
         dy_s = _fmt_mm_signed(float(delta[1]))
         nar = f"Eye-in-hand wrist servo aligns target: refining XY by ({dx_s}, {dy_s}) before descent."
-        return ("[WRIST SERVO]", ACCENT_CYAN, nar, "Servo", 0.9, "", "[WRIST SERVO]", ACCENT_CYAN, nar, False)
+        return ("[WRIST SERVO]", ACCENT_CYAN, nar, "Servo", 0.0, "", "[WRIST SERVO]", ACCENT_CYAN, nar, False)
 
     if stage == "verify_place":
         cyc = int(ev.get("cycle", 1))
@@ -509,6 +511,13 @@ def build_event_segments(
             t1 = min(1.0, cur_t + w / total_w)
             cur_t = t1
 
+        act_chip = ""
+        if stage == "verify_grasp":
+            act_chip = f"Try#{int(ev.get('attempt', 1))}"
+        elif stage == "verify_place":
+            act_chip = "Place"
+        show_hold = stage not in ("visual_grounding", "plan", "recovery_action", "wrist_visual_servo")
+
         segments.append(
             ClipEventSegment(
                 t_start=t0,
@@ -522,9 +531,11 @@ def build_event_segments(
                 action_badge=act_b,
                 action_color=act_c,
                 action_narration=act_nar,
+                action_short_label=act_chip,
                 src_start=s_f,
                 src_end=e_f,
                 freeze_at_end=True,
+                show_hold_pill=show_hold,
                 live_score_during=score_during,
                 live_score_at_end=score_end,
             )
@@ -905,15 +916,22 @@ def render_annotated_frame(
 
     px_end = _draw_pill(draw, (20, vp_y1 + 14), disp_badge, f_pill, disp_color, pad_x=10, pad_y=4)
 
-    # Right-aligned milestone chips (pixel-measured so up to 7 chips never collide or clip)
+    # Right-aligned milestone chips (neutral Try#N / Place until verified so outcomes are never spoiled early)
+    active_idx = next((i for i, s in enumerate(segments) if s is active_seg), 0)
+    chip_labels: List[str] = []
+    for si, seg in enumerate(segments):
+        revealed = (si < active_idx) or (si == active_idx and is_freeze)
+        lbl = seg.short_label if revealed else (seg.action_short_label or seg.short_label)
+        chip_labels.append(lbl)
+
     chip_widths = []
-    for seg in segments:
-        bb = draw.textbbox((0, 0), _ascii_safe(seg.short_label), font=f_chip)
+    for lbl in chip_labels:
+        bb = draw.textbbox((0, 0), _ascii_safe(lbl), font=f_chip)
         chip_widths.append((bb[2] - bb[0]) + 14)
     total_chips_w = sum(chip_widths) + max(0, len(chip_widths) - 1) * 6
     chips_start_x = width - 20 - total_chips_w
 
-    if is_freeze and (px_end + 118 < chips_start_x):
+    if is_freeze and active_seg.show_hold_pill and (px_end + 118 < chips_start_x):
         px_end = _draw_pill(
             draw,
             (px_end + 10, vp_y1 + 15),
@@ -927,11 +945,11 @@ def render_annotated_frame(
         )
 
     chip_x = max(px_end + 14, chips_start_x)
-    for seg in segments:
+    for seg, lbl in zip(segments, chip_labels):
         is_act = seg is active_seg
         c_bg = (disp_color if is_act else (32, 46, 72))
         c_fg = (10, 15, 26) if is_act else TEXT_MUTED
-        chip_x = _draw_pill(draw, (chip_x, vp_y1 + 15), seg.short_label, f_chip, c_bg, fg_color=c_fg, pad_x=7, pad_y=3, radius=6) + 6
+        chip_x = _draw_pill(draw, (chip_x, vp_y1 + 15), lbl, f_chip, c_bg, fg_color=c_fg, pad_x=7, pad_y=3, radius=6) + 6
         if chip_x > width - 30:
             break
 
@@ -1481,31 +1499,37 @@ def compile_demo_video(
                     writer.append_data(np.asarray(ann_img))
                     frame_counter += 1
 
-                    # Emit pre-scheduled freeze-frame inspection hold(s) at exact end frame k
+                    # Emit pre-scheduled freeze-frame inspection hold(s) at exact end frame k,
+                    # refreshing the rendered frame whenever the whole-second clock ticks (zero clock drift).
                     for fr_si in trig_map.get(k, []):
                         fr_count = f_counts[fr_si]
                         if fr_count <= 0:
                             continue
                         fr_seg = segs[fr_si]
-                        fr_img = render_annotated_frame(
-                            src_frame=src_frame,
-                            entry=entry,
-                            segments=segs,
-                            active_seg=fr_seg,
-                            clip_progress=prog,
-                            global_time_s=frame_counter / fps,
-                            total_time_s=total_time_s,
-                            is_freeze=True,
-                            width=width,
-                            height=height,
-                        )
-                        if save_preview_dir is not None and not captured_clip_preview:
-                            cp = save_preview_dir / "annotated_clip_preview.png"
-                            fr_img.save(cp)
-                            saved_previews.append(str(cp))
-                            captured_clip_preview = True
-                        fr_arr = np.asarray(fr_img)
+                        last_clock_sec = -1
+                        fr_arr: Optional[np.ndarray] = None
                         for _ in range(fr_count):
+                            cur_clock_sec = int(frame_counter / fps)
+                            if fr_arr is None or cur_clock_sec != last_clock_sec:
+                                fr_img = render_annotated_frame(
+                                    src_frame=src_frame,
+                                    entry=entry,
+                                    segments=segs,
+                                    active_seg=fr_seg,
+                                    clip_progress=prog,
+                                    global_time_s=frame_counter / fps,
+                                    total_time_s=total_time_s,
+                                    is_freeze=True,
+                                    width=width,
+                                    height=height,
+                                )
+                                if save_preview_dir is not None and not captured_clip_preview:
+                                    cp = save_preview_dir / "annotated_clip_preview.png"
+                                    fr_img.save(cp)
+                                    saved_previews.append(str(cp))
+                                    captured_clip_preview = True
+                                fr_arr = np.asarray(fr_img)
+                                last_clock_sec = cur_clock_sec
                             writer.append_data(fr_arr)
                             frame_counter += 1
             finally:
